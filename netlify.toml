@@ -1,0 +1,27 @@
+# Netlify deployment: static SPA from dist/ plus one Functions v2 handler.
+#
+# `netlify/functions/api.ts` declares `config.path = "/api/*"`, and function
+# routes are matched before redirect rules, so the catch-all below never
+# swallows API calls.
+#
+# Required site environment variables (Site configuration -> Environment
+# variables), both marked as secret:
+#   APP_PASSPHRASE  the sign-in passphrase
+#   SESSION_SECRET  random string used to sign session cookies
+# Nothing is baked into the build — the SPA discovers the sign-in mode by
+# calling GET /api/auth.
+
+[build]
+  command = "npm run build:web"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  directory = "netlify/functions"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

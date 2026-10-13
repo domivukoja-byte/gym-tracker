@@ -1,0 +1,353 @@
+/**
+ * End-to-end test for the Netlify API.
+ *
+ * Runs the real handler: `netlify/functions/api.ts` is bundled with esbuild
+ * exactly as Netlify's function builder does (bundle, platform node), then the
+ * default export is called with real `Request` objects. Without Netlify Blobs
+ * credentials the storage layer exercises its local file fallback, so this
+ * covers routing, auth, CSRF and every mutation.
+ *
+ *   node tools/test-netlify-api.cjs
+ */
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const esbuild = require("esbuild");
+
+const ROOT = path.resolve(__dirname, "..");
+const OUT = path.join(ROOT, ".tmp", "netlify-api.mjs");
+const DATA = path.join(ROOT, ".data", "state.json");
+
+const PASSPHRASE = "correct horse battery staple";
+const SECRET = "test-session-secret";
+const BASE = "http://localhost:8888";
+
+let handler;
+let cookie = "";
+let passed = 0;
+
+function check(name) {
+  passed += 1;
+  console.log(`  ok  ${name}`);
+}
+
+function req(method, pathname, opts = {}) {
+  const headers = {};
+  if (opts.origin !== null) headers.Origin = opts.origin ?? BASE;
+  if (cookie && opts.auth !== false) headers.Cookie = opts.cookie ?? cookie;
+  if (opts.cookie) headers.Cookie = opts.cookie;
+  let body;
+  if (opts.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
+  }
+  return new Request(`${BASE}${pathname}`, { method, headers, body });
+}
+
+const call = (request, ip = "10.0.0.1") => handler(request, { ip, params: {} });
+
+async function jsonAfter(res) {
+  return { res, body: await res.json().catch(() => null) };
+}
+
+async function main() {
+  // 1. Bundle the way Netlify does: TypeScript, bundled, node platform.
+  await esbuild.build({
+    entryPoints: [path.join(ROOT, "netlify", "functions", "api.ts")],
+    bundle: true,
+    format: "esm",
+    platform: "node",
+    target: "node22",
+    outfile: OUT,
+    logLevel: "warning",
+  });
+  fs.rmSync(DATA, { force: true });
+
+  process.env.APP_PASSPHRASE = PASSPHRASE;
+  process.env.SESSION_SECRET = SECRET;
+
+  const mod = await import(pathToFileURL(OUT).href);
+  handler = mod.default;
+  assert.equal(typeof handler, "function", "handler default export");
+  assert.equal(mod.config.path, "/api/*", "function routed to /api/*");
+  check("bundles and exports a handler with config.path = /api/*");
+
+  // 2. Public: the SPA asks how to sign in.
+  {
+    const { res, body } = await jsonAfter(await call(req("GET", "/api/auth")));
+    assert.equal(res.status, 200);
+    assert.equal(body.mode, "passphrase");
+    check("GET /api/auth reports passphrase sign-in");
+  }
+
+  // 3. Signed out: every data route is 401.
+  for (const [method, p] of [
+    ["GET", "/api/bootstrap"],
+    ["PUT", "/api/sessions/2026-10-13"],
+    ["DELETE", "/api/sessions/2026-10-13"],
+    ["POST", "/api/exercises"],
+    ["GET", "/api/onedrive/status"],
+  ]) {
+    const res = await call(req(method, p, { body: method === "PUT" ? { items: [] } : undefined }));
+    assert.equal(res.status, 401, `${method} ${p} should be 401`);
+  }
+  check("signed-out data routes all return 401");
+
+  // 4. CSRF: mutations must be same-origin, with an Origin header.
+  {
+    const foreign = await call(req("PUT", "/api/sessions/2026-10-13", { origin: "https://evil.example", body: { items: [] } }));
+    assert.equal(foreign.status, 403);
+    const none = await call(req("PUT", "/api/sessions/2026-10-13", { origin: null, body: { items: [] } }));
+    assert.equal(none.status, 403);
+    const nullOrigin = await call(req("PUT", "/api/sessions/2026-10-13", { origin: "null", body: { items: [] } }));
+    assert.equal(nullOrigin.status, 403);
+    check("cross-origin and origin-less mutations are rejected with 403");
+  }
+
+  // 5. Wrong passphrase, and the lockout after repeated failures.
+  {
+    const { res, body } = await jsonAfter(
+      await call(req("POST", "/api/login", { body: { passphrase: "nope" } }), "10.0.0.9"),
+    );
+    assert.equal(res.status, 401);
+    assert.match(body.error, /Incorrect passphrase/);
+    assert.equal(res.headers.get("set-cookie"), null, "no cookie on failure");
+
+    let locked = 0;
+    for (let i = 0; i < 5; i++) {
+      const r = await call(req("POST", "/api/login", { body: { passphrase: "nope" } }), "10.0.0.9");
+      if (r.status === 429) locked += 1;
+    }
+    assert.ok(locked > 0, "repeated failures are throttled");
+    const good = await call(req("POST", "/api/login", { body: { passphrase: PASSPHRASE } }), "10.0.0.9");
+    assert.equal(good.status, 429, "throttle holds even for the right passphrase");
+    check("wrong passphrase is rejected and repeated failures are throttled");
+  }
+
+  // 6. Sign in for real.
+  {
+    const { res, body } = await jsonAfter(
+      await call(req("POST", "/api/login", { body: { passphrase: PASSPHRASE } }), "10.0.0.1"),
+    );
+    assert.equal(res.status, 200);
+    assert.equal(body.ok, true);
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    assert.match(setCookie, /^gt_session=/);
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /SameSite=Lax/);
+    assert.match(setCookie, /Path=\//);
+    assert.match(setCookie, /Max-Age=\d+/);
+    assert.ok(!/Secure/.test(setCookie), "no Secure flag over loopback http");
+    cookie = setCookie.split(";")[0];
+    check("correct passphrase returns an HttpOnly session cookie");
+  }
+
+  // 7. Bootstrap seeds the Excel history.
+  let seeded;
+  {
+    const { res, body } = await jsonAfter(await call(req("GET", "/api/bootstrap")));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("cache-control"), "private, no-store");
+    seeded = body;
+    assert.equal(body.exercises.length, 23, "23 exercises seeded");
+    assert.equal(body.templates.length, 3, "3 day plans seeded");
+    assert.equal(body.sessions.length, 9, "9 sessions seeded");
+    assert.deepEqual(body.onedrive, { connected: false });
+    const bench = body.exercises.find((e) => e.id === "bench");
+    assert.deepEqual(bench, {
+      id: "bench",
+      name: "Bench",
+      group: "PUSH",
+      formula: "exponential055",
+      warmup_slots: 2,
+      working_sets: 4,
+      order_index: 0,
+    });
+    assert.deepEqual(
+      body.templates.find((t) => t.id === "legs-day").items.map((i) => i.exercise_id),
+      ["squat", "leg-extensions-machine", "leg-curls-machine", "leg-press-machine", "adductor-machine", "bulgarian-split-squats"],
+    );
+    check("first bootstrap seeds 23 exercises, 3 plans and 9 sessions");
+  }
+
+  // 8. OneDrive reports itself as not enabled (parked, as the UI expects).
+  {
+    const { res, body } = await jsonAfter(await call(req("GET", "/api/onedrive/status")));
+    assert.equal(res.status, 200);
+    assert.equal(body.configured, false);
+    assert.equal(body.connected, false);
+    const sync = await jsonAfter(await call(req("POST", "/api/onedrive/sync")));
+    assert.equal(sync.res.status, 200);
+    assert.equal(sync.body.connected, false);
+    const connect = await call(req("POST", "/api/onedrive/connect", { body: { shareUrl: "https://x/y" } }));
+    assert.equal(connect.status, 501);
+    check("OneDrive endpoints report sync as not enabled");
+  }
+
+  // 9. Save a workout, read it back exactly, then delete it.
+  {
+    const draft = {
+      template_id: "legs-day",
+      notes: "ported",
+      items: [
+        {
+          exercise_id: "squat",
+          sets: [
+            { warmup: true, reps: 10, weight: 60 },
+            { warmup: false, reps: 5, weight: 100 },
+          ],
+        },
+        { exercise_id: "abs", sets: [{ warmup: false, reps: 12, weight: 5.5 }] },
+      ],
+    };
+    const put = await call(req("PUT", "/api/sessions/2026-10-13", { body: draft }));
+    assert.equal(put.status, 200);
+    assert.deepEqual(await put.json(), { ok: true });
+
+    const after = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
+    const saved = after.sessions.find((s) => s.date === "2026-10-13");
+    assert.deepEqual(saved, {
+      date: "2026-10-13",
+      template_id: "legs-day",
+      notes: "ported",
+      items: draft.items,
+    });
+    assert.equal(after.sessions.length, 10);
+    check("saving a workout persists it and reads back exactly");
+
+    const del = await call(req("DELETE", "/api/sessions/2026-10-13"));
+    assert.equal(del.status, 200);
+    const cleared = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
+    assert.equal(cleared.sessions.find((s) => s.date === "2026-10-13"), undefined);
+    assert.equal(cleared.sessions.length, 9);
+    check("deleting a workout removes it");
+
+    // Empty payload also clears the day (same rule as the Worker).
+    await call(req("PUT", "/api/sessions/2026-10-14", { body: draft }));
+    await call(req("PUT", "/api/sessions/2026-10-14", { body: { items: [] } }));
+    const empty = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
+    assert.equal(empty.sessions.find((s) => s.date === "2026-10-14"), undefined);
+    check("an empty payload clears the day");
+  }
+
+  // 10. Validation mirrors the Worker.
+  {
+    assert.equal((await call(req("PUT", "/api/sessions/not-a-date", { body: { items: [] } }))).status, 400);
+    assert.equal((await call(req("PUT", "/api/sessions/2026-10-13", { body: { items: "x" } }))).status, 400);
+    assert.equal((await call(req("POST", "/api/exercises", { body: { name: "  " } }))).status, 400);
+    assert.equal((await call(req("GET", "/api/nope"))).status, 404);
+    check("bad dates, payloads and unknown routes are rejected");
+  }
+
+  // 11. Exercises: create, rename, delete, and the history conflict.
+  let createdId;
+  {
+    const created = await jsonAfter(
+      await call(req("POST", "/api/exercises", { body: { name: "Machine Fly", muscle_group: "PUSH", formula: "brzycki", warmup_slots: 1, working_sets: 2 } })),
+    );
+    assert.equal(created.res.status, 200);
+    createdId = created.body.id;
+    assert.equal(createdId, "machine-fly");
+    check("creating an exercise returns a slug id");
+
+    const dup = await jsonAfter(await call(req("POST", "/api/exercises", { body: { name: "Machine Fly" } })));
+    assert.equal(dup.body.id, "machine-fly-2", "duplicate names get a suffix");
+    await call(req("DELETE", `/api/exercises/${dup.body.id}`));
+
+    const patched = await call(req("PATCH", `/api/exercises/${createdId}`, { body: { name: "Machine Fly (seated)", working_sets: 3 } }));
+    assert.equal(patched.status, 200);
+    const list = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.exercises;
+    const updated = list.find((e) => e.id === createdId);
+    assert.equal(updated.name, "Machine Fly (seated)");
+    assert.equal(updated.working_sets, 3);
+    assert.equal(updated.group, "PUSH", "unspecified fields are preserved");
+    check("updating an exercise keeps unspecified fields");
+
+    assert.equal((await call(req("PATCH", "/api/exercises/ghost", { body: { name: "x" } }))).status, 404);
+    assert.equal((await call(req("DELETE", "/api/exercises/bench"))).status, 409, "used in history");
+    assert.equal((await call(req("DELETE", `/api/exercises/${createdId}`))).status, 200);
+    check("deleting a logged exercise is refused with 409");
+  }
+
+  // 12. Templates: create, replace items, delete.
+  {
+    const created = await jsonAfter(
+      await call(req("POST", "/api/templates", { body: { name: "Push B", items: [{ exercise_id: "bench", target_sets: 5 }] } })),
+    );
+    assert.equal(created.body.id, "push-b");
+    const id = created.body.id;
+
+    await call(req("PATCH", `/api/templates/${id}`, { body: { name: "Push C", items: [{ exercise_id: "dips", target_sets: 2 }, { exercise_id: "bench", target_sets: 99 }] } }));
+    const t = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.templates.find((x) => x.id === id);
+    assert.equal(t.name, "Push C");
+    assert.deepEqual(t.items, [
+      { exercise_id: "dips", target_sets: 2 },
+      { exercise_id: "bench", target_sets: 12 },
+    ], "items replaced and target_sets clamped");
+    assert.equal((await call(req("PATCH", "/api/templates/ghost", { body: { name: "x" } }))).status, 404);
+    assert.equal((await call(req("DELETE", `/api/templates/${id}`))).status, 200);
+    const gone = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.templates;
+    assert.equal(gone.find((x) => x.id === id), undefined);
+    assert.equal(gone.length, 3);
+    check("templates create, replace items with clamping, and delete");
+  }
+
+  // 13. Session cookie integrity.
+  {
+    const value = cookie.split("=")[1];
+    const exp = value.split(".")[0];
+    const forged = `gt_session=${exp}.${"0".repeat(value.split(".")[1].length)}`;
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: forged }))).status, 401, "bad signature");
+
+    const extended = `gt_session=${Number(exp) + 10 ** 12}.${value.split(".")[1]}`;
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: extended }))).status, 401, "expiry is signed");
+
+    const expired = `gt_session=${Date.now() - 1000}.${value.split(".")[1]}`;
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: expired }))).status, 401, "expired");
+
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: "gt_session=garbage" }))).status, 401);
+    check("forged, extended, expired and malformed cookies are all rejected");
+  }
+
+  // 14. Missing configuration fails loudly but still exposes the sign-in UI.
+  {
+    delete process.env.APP_PASSPHRASE;
+    delete process.env.SESSION_SECRET;
+    const auth = await jsonAfter(await call(req("GET", "/api/auth")));
+    assert.equal(auth.res.status, 200);
+    const loginRes = await jsonAfter(await call(req("POST", "/api/login", { body: { passphrase: "x" } })));
+    assert.equal(loginRes.res.status, 503);
+    assert.match(loginRes.body.error, /APP_PASSPHRASE/);
+    assert.equal((await call(req("GET", "/api/bootstrap"))).status, 401, "no session can be valid");
+    process.env.APP_PASSPHRASE = PASSPHRASE;
+    process.env.SESSION_SECRET = SECRET;
+    check("missing secrets give a clear 503 on sign-in");
+  }
+
+  // 15. Sign out clears the cookie; data survives.
+  {
+    const out = await call(req("POST", "/api/logout"));
+    assert.equal(out.status, 200);
+    assert.match(out.headers.get("set-cookie") ?? "", /Max-Age=0/);
+    cookie = "";
+    assert.equal((await call(req("GET", "/api/bootstrap"))).status, 401);
+    assert.ok(fs.existsSync(DATA), "state file persisted");
+    const persisted = JSON.parse(fs.readFileSync(DATA, "utf8"));
+    assert.equal(persisted.exercises.length, 23);
+    assert.equal(persisted.sessions.length, 9);
+    assert.equal(persisted.seeded, true);
+    check("sign-out clears the session and the data persists");
+  }
+
+  console.log(`\n${passed} checks passed.`);
+}
+
+main().catch((e) => {
+  console.error("\nFAILED:", e instanceof Error ? e.message : e);
+  if (e && e.expected !== undefined) {
+    console.error("expected:", e.expected, "\nactual:  ", e.actual);
+  }
+  process.exitCode = 1;
+});

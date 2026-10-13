@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Download, LogOut, RefreshCw, Unlink } from "lucide-react";
-import { api } from "../lib/api";
+import { api, type AuthMode } from "../lib/api";
 import type { OdStatus, SyncResult } from "../lib/types";
 import { useData, useSessions } from "../state/store";
 import { defaultRestSeconds, setDefaultRestSeconds } from "../components/RestTimer";
@@ -46,6 +46,20 @@ export default function Settings() {
   const [share, setShare] = useState(DEFAULT_SHARE);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg | null>(null);
+  const [authMode, setAuthMode] = useState<AuthMode | null>(null);
+
+  useEffect(() => {
+    api
+      .authMode()
+      .then(setAuthMode)
+      .catch(() => undefined);
+  }, []);
+
+  /** Passphrase deployments clear the cookie in place; the hosted login needs a form POST. */
+  async function signOut() {
+    await api.logout();
+    window.location.href = "/";
+  }
 
   useEffect(() => {
     api
@@ -243,11 +257,17 @@ export default function Settings() {
       <section className="card p-4">
         <h2 className="text-sm font-semibold text-white">Account</h2>
         <p className="mb-3 text-xs text-slate-500">Your workouts are stored in the cloud, scoped to your account.</p>
-        <form action="/auth/freebuff/signout" method="post">
-          <button className="btn-danger" type="submit">
+        {authMode === "freebuff" ? (
+          <form action="/auth/freebuff/signout" method="post">
+            <button className="btn-danger" type="submit">
+              <LogOut className="h-4 w-4" /> Sign out
+            </button>
+          </form>
+        ) : (
+          <button className="btn-danger" onClick={() => void signOut()} disabled={authMode === null}>
             <LogOut className="h-4 w-4" /> Sign out
           </button>
-        </form>
+        )}
       </section>
 
       <p className="text-center text-[11px] text-slate-700">
