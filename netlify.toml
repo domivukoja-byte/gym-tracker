@@ -12,7 +12,7 @@
 # calling GET /api/auth.
 
 [build]
-  command = "npm run build:web"
+  command = "npm run build"
   publish = "dist"
 
 [build.environment]

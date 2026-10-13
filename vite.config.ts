@@ -7,9 +7,9 @@ export default defineConfig({
   publicDir: "static",
   build: { outDir: "dist" },
   server: {
-    proxy: {
-      "/api": "http://localhost:8787",
-      "/auth": "http://localhost:8787",
-    },
+    // The real API runs in the local stack: `npm run dev:netlify` serves it on
+    // 8899, so `npm run dev` gets hot reload with a working backend. `xfwd`
+    // forwards the browser-facing host, which the API's same-origin check needs.
+    proxy: { "/api": { target: "http://localhost:8899", xfwd: true } },
   },
 });

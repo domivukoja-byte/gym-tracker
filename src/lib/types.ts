@@ -1,4 +1,4 @@
-/** Shared data model (mirrors the D1 schema in worker/db.ts). */
+/** Shared data model — the wire format between the SPA and the API. */
 
 export type MuscleGroup = "PUSH" | "PULL" | "LEGS";
 

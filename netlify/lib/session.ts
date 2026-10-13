@@ -1,9 +1,10 @@
 /**
- * Passphrase sign-in for the Netlify deployment.
+ * Single-user passphrase sign-in.
  *
- * Replaces `Sign in with Freebuff`, whose OIDC client only accepts redirects to
- * registered Freebuff origins. The model is deliberately small: one passphrase
- * (a server-side secret) exchanged for a signed, HttpOnly session cookie.
+ * The model is deliberately small: one passphrase (a server-side secret)
+ * exchanged for a signed, HttpOnly session cookie. A hosted identity provider
+ * would add an external dependency and an origin-locked callback for an app
+ * with exactly one user.
  *
  * - The passphrase is never stored, only compared against `APP_PASSPHRASE`
  *   through a fixed-length digest in constant time.

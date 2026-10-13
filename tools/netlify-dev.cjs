@@ -57,7 +57,13 @@ async function main() {
   const { default: handler } = await import(pathToFileURL(OUT).href);
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://${req.headers.host ?? "localhost"}`);
+    // When the Vite dev proxy sits in front (npm run dev), the browser-facing
+    // host arrives in x-forwarded-host. The API's same-origin check compares the
+    // Origin header against it, so rebuild the URL the way Netlify would.
+    const forwarded = [req.headers["x-forwarded-host"], req.headers["x-forwarded-proto"]];
+    const host = (Array.isArray(forwarded[0]) ? forwarded[0][0] : forwarded[0]) ?? req.headers.host ?? "localhost";
+    const proto = (Array.isArray(forwarded[1]) ? forwarded[1][0] : forwarded[1]) ?? "http";
+    const url = new URL(req.url, `${proto}://${host}`);
 
     if (url.pathname.startsWith("/api/")) {
       const headers = new Headers();
@@ -95,6 +101,15 @@ async function main() {
     const type = TYPES[path.extname(file)] ?? "application/octet-stream";
     res.writeHead(200, { "Content-Type": type });
     res.end(fs.readFileSync(file));
+  });
+
+  server.on("error", (e) => {
+    if (e.code === "EADDRINUSE") {
+      console.error(`Port ${PORT} is already in use — stop the other server, or set PORT to a free port.`);
+    } else {
+      console.error(e instanceof Error ? e.message : String(e));
+    }
+    process.exit(1);
   });
 
   server.listen(PORT, "127.0.0.1", () => {

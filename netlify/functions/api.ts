@@ -1,15 +1,15 @@
 /**
- * Gym Tracker API — Netlify Functions.
+ * Gym Tracker API — the entire backend, as one Netlify Function.
  *
- * Same routes, payloads and status codes as the Cloudflare Worker in
- * `worker/index.ts`, so the SPA in `src/` is unchanged. The differences are
- * deliberate and deployment-driven:
+ * Every route the SPA calls lives here; `config.path` matches `/api/*` ahead
+ * of the SPA fallback in `netlify.toml`.
  *
  * - sign-in is a single-user passphrase (see `lib/session.ts`) rather than a
- *   hosted OIDC provider, which could not redirect to a domain we control;
- * - storage is one JSON document (see `lib/state.ts`) instead of D1;
- * - the OneDrive/Excel sync is not enabled on this deployment, and reports
- *   itself as such so Settings renders its "not enabled yet" state.
+ *   hosted provider, so the app owns its own login;
+ * - storage is one JSON document (see `lib/state.ts`) in Netlify Blobs;
+ * - responses are private/no-store and mutations must be same-origin;
+ * - the OneDrive/Excel sync is parked: its endpoints answer, but always report
+ *   `configured: false`, so Settings shows its "not enabled yet" state.
  */
 
 import type { Config, Context } from "@netlify/functions";

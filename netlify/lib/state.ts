@@ -1,9 +1,9 @@
 /**
  * Data model and mutations for the Netlify port.
  *
- * This replaces the D1 schema in `worker/db.ts` with one JSON document per
- * deployment. Validation, clamping and conflict rules are deliberately the
- * same as the Worker implementation so the SPA sees identical behaviour.
+ * One JSON document holds the whole dataset. Validation, clamping and conflict
+ * rules are the API contract the SPA was written against, so they stay
+ * explicit here rather than being delegated to a database.
  */
 
 import seedJson from "../../data/seed.json";
