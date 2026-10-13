@@ -6,7 +6,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
-    "test": "node tools/test-netlify-api.cjs",
+    "test": "node tools/test-netlify-api.cjs && node tools/test-workbook-import.cjs",
     "dev:netlify": "node tools/netlify-dev.cjs",
     "seed": "python tools/extract_gym.py"
   },
@@ -16,6 +16,7 @@
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-router-dom": "^7.18.4",
+    "read-excel-file": "^9.3.12",
     "recharts": "^3.10.1"
   },
   "devDependencies": {

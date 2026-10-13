@@ -69,7 +69,14 @@ const GROUPS = new Set(["PUSH", "PULL", "LEGS"]);
 const FORMULAS = new Set(["brzycki", "epley", "mayhew075", "exponential055"]);
 
 export const slugOk = (s: string) => SLUG.test(s);
-export const dateOk = (s: string) => DATE.test(s);
+
+/** `YYYY-MM-DD` that is also a real calendar day (rejects 2026-13-45). */
+export function dateOk(s: string): boolean {
+  if (!DATE.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
 
 function clampInt(v: unknown, min: number, max: number, fallback: number): number {
   const n = Math.round(Number(v));
@@ -336,4 +343,208 @@ export async function deleteTemplate(id: string): Promise<Result<null>> {
   state.templates = state.templates.filter((t) => t.id !== id);
   await writeDoc(state);
   return ok(null);
+}
+
+/* ---------------- workbook import ---------------- */
+
+/**
+ * Merge a parsed workbook (see `src/lib/workbook.ts`) into the stored data.
+ *
+ * The rules are deliberately conservative — an import must never quietly
+ * destroy something the user typed into the app:
+ *
+ * - sessions: the dates present in the file are replaced by the file's
+ *   version; dates the file does not mention are left alone. Notes and the
+ *   chosen day plan are carried over, since a spreadsheet has no such fields.
+ * - exercises: matched by id, then by name; only genuinely new ones are added
+ *   and an existing exercise is never modified.
+ * - day plans: only added when that plan id is not already present, so a
+ *   customised Push/Pull/Legs plan always wins over the inferred one.
+ *
+ * `dryRun` computes the same summary without writing anything.
+ */
+
+export interface ImportSummary {
+  applied: boolean;
+  sessionsAdded: string[];
+  sessionsUpdated: string[];
+  sessionsIgnored: number;
+  exercisesAdded: string[];
+  exercisesMatched: string[];
+  templatesAdded: string[];
+  templatesSkipped: string[];
+}
+
+const MAX_IMPORT_SESSIONS = 2000;
+const MAX_IMPORT_EXERCISES = 500;
+
+function readImportedExercises(raw: unknown) {
+  if (!Array.isArray(raw)) return [];
+  const out: { id: string; name: string; group: MuscleGroup; formula: FormulaKey; warmup_slots: number; working_sets: number }[] = [];
+  for (const row of raw.slice(0, MAX_IMPORT_EXERCISES)) {
+    const e = row as Record<string, unknown> | null;
+    if (!e || typeof e.name !== "string" || !e.name.trim()) continue;
+    if (typeof e.id !== "string" || !slugOk(e.id)) continue;
+    out.push({
+      id: e.id,
+      name: e.name.trim().slice(0, 80),
+      group: (GROUPS.has(String(e.group)) ? e.group : "PUSH") as MuscleGroup,
+      formula: (FORMULAS.has(String(e.formula)) ? e.formula : "brzycki") as FormulaKey,
+      warmup_slots: clampInt(e.warmup_slots, 0, 6, 1),
+      working_sets: clampInt(e.working_sets, 1, 12, 4),
+    });
+  }
+  return out;
+}
+
+function readImportedTemplates(raw: unknown) {
+  if (!Array.isArray(raw)) return [];
+  const out: { id: string; name: string; items: TemplateItem[] }[] = [];
+  for (const row of raw.slice(0, 50)) {
+    const t = row as { id?: unknown; name?: unknown; items?: unknown } | null;
+    if (!t || typeof t.id !== "string" || !slugOk(t.id)) continue;
+    if (typeof t.name !== "string" || !t.name.trim()) continue;
+    out.push({ id: t.id, name: t.name.trim().slice(0, 60), items: readTemplateItems(t.items) });
+  }
+  return out;
+}
+
+function readImportedSessions(raw: unknown) {
+  const out: { date: string; items: SessionItem[] }[] = [];
+  if (!Array.isArray(raw)) return out;
+  for (const row of raw.slice(0, MAX_IMPORT_SESSIONS)) {
+    const s = row as { date?: unknown; items?: unknown } | null;
+    if (!s || typeof s.date !== "string" || !dateOk(s.date) || !Array.isArray(s.items)) continue;
+    const items: SessionItem[] = [];
+    for (const rawItem of s.items.slice(0, 100)) {
+      const item = rawItem as { exercise_id?: unknown; sets?: unknown } | null;
+      if (!item || typeof item.exercise_id !== "string" || !Array.isArray(item.sets)) continue;
+      const sets: SetEntry[] = [];
+      for (const rawSet of item.sets.slice(0, 50)) {
+        const set = rawSet as { warmup?: unknown; reps?: unknown; weight?: unknown } | null;
+        if (!set) continue;
+        sets.push({
+          warmup: !!set.warmup,
+          reps: clampReps(set.reps),
+          weight: clampNum(set.weight, 2000),
+        });
+      }
+      if (sets.some((x) => x.reps != null || x.weight != null))
+        items.push({ exercise_id: item.exercise_id, sets });
+    }
+    out.push({ date: s.date, items });
+  }
+  // A file can list a date twice; the last one wins.
+  const byDate = new Map(out.map((s) => [s.date, s]));
+  return [...byDate.values()];
+}
+
+export async function importWorkbook(body: unknown, dryRun: boolean): Promise<Result<ImportSummary>> {
+  const payload = body as { exercises?: unknown; templates?: unknown; sessions?: unknown } | null;
+  if (!payload || typeof payload !== "object") return fail(400, "Bad payload");
+  if (!Array.isArray(payload.sessions)) return fail(400, "Nothing to import");
+  if (payload.sessions.length > MAX_IMPORT_SESSIONS) return fail(400, "Too many sessions in one import");
+
+  const state = await loadState();
+  const stateSessions = state.sessions;
+  const byId = new Map(state.exercises.map((e) => [e.id, e]));
+  const byName = new Map(state.exercises.map((e) => [e.name.trim().toLowerCase(), e]));
+  const idMap = new Map<string, string>();
+  const exercisesAdded: string[] = [];
+  const exercisesMatched: string[] = [];
+  let order = state.exercises.reduce((max, e) => Math.max(max, e.order_index), -1);
+
+  /* 1. Exercises. Match by id, then by name; create only what is missing. */
+  for (const incoming of readImportedExercises(payload.exercises)) {
+    const existing = byId.get(incoming.id) ?? byName.get(incoming.name.toLowerCase());
+    if (existing) {
+      idMap.set(incoming.id, existing.id);
+      exercisesMatched.push(existing.name);
+      continue;
+    }
+    let id = incoming.id;
+    for (let i = 2; byId.has(id); i++) id = `${incoming.id}-${i}`;
+    if (!slugOk(id)) continue;
+    const exercise: Exercise = {
+      id,
+      name: incoming.name,
+      group: incoming.group,
+      formula: incoming.formula,
+      warmup_slots: incoming.warmup_slots,
+      working_sets: incoming.working_sets,
+      order_index: ++order,
+    };
+    state.exercises.push(exercise);
+    byId.set(id, exercise);
+    byName.set(exercise.name.toLowerCase(), exercise);
+    idMap.set(incoming.id, id);
+    exercisesAdded.push(exercise.name);
+  }
+
+  const known = new Set(state.exercises.map((e) => e.id));
+  const resolve = (id: string) => idMap.get(id) ?? id;
+
+  /* 2. Sessions: replace the dates in the file, keep everything else. */
+  const sessionsAdded: string[] = [];
+  const sessionsUpdated: string[] = [];
+  const incomingSessions: Session[] = [];
+  let sessionsIgnored = 0;
+  for (const incoming of readImportedSessions(payload.sessions)) {
+    const items: SessionItem[] = [];
+    for (const item of incoming.items) {
+      const id = resolve(item.exercise_id);
+      if (!known.has(id)) continue;
+      items.push({ exercise_id: id, sets: item.sets });
+    }
+    if (!items.length) {
+      sessionsIgnored += 1;
+      continue;
+    }
+    const previous = stateSessions.find((s) => s.date === incoming.date);
+    // A spreadsheet knows nothing about notes or day plans, so keep ours.
+    incomingSessions.push({
+      date: incoming.date,
+      template_id: previous?.template_id ?? null,
+      notes: previous?.notes ?? null,
+      items,
+    });
+    if (previous) sessionsUpdated.push(incoming.date);
+    else sessionsAdded.push(incoming.date);
+  }
+
+  /* 3. Day plans: add only ids we do not already have. */
+  const templatesAdded: string[] = [];
+  const templatesSkipped: string[] = [];
+  const haveTemplate = new Set(state.templates.map((t) => t.id));
+  for (const incoming of readImportedTemplates(payload.templates)) {
+    if (haveTemplate.has(incoming.id)) {
+      templatesSkipped.push(incoming.name);
+      continue;
+    }
+    const items = incoming.items
+      .map((i) => ({ exercise_id: resolve(i.exercise_id), target_sets: i.target_sets }))
+      .filter((i) => known.has(i.exercise_id));
+    state.templates.push({ id: incoming.id, name: incoming.name, items });
+    haveTemplate.add(incoming.id);
+    templatesAdded.push(incoming.name);
+  }
+
+  if (!dryRun) {
+    const replaced = new Set(incomingSessions.map((s) => s.date));
+    state.sessions = [...stateSessions.filter((s) => !replaced.has(s.date)), ...incomingSessions].sort(
+      (a, b) => a.date.localeCompare(b.date),
+    );
+    await writeDoc(state);
+  }
+
+  return ok({
+    applied: !dryRun,
+    sessionsAdded: sessionsAdded.sort(),
+    sessionsUpdated: sessionsUpdated.sort(),
+    sessionsIgnored,
+    exercisesAdded,
+    exercisesMatched,
+    templatesAdded,
+    templatesSkipped,
+  });
 }

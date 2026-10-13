@@ -8,6 +8,8 @@
  *   hosted provider, so the app owns its own login;
  * - storage is one JSON document (see `lib/state.ts`) in Netlify Blobs;
  * - responses are private/no-store and mutations must be same-origin;
+ * - `/api/import` merges a workbook the browser parsed locally (see
+ *   `src/lib/workbook.ts`), so no file ever leaves the device;
  * - the OneDrive/Excel sync is parked: its endpoints answer, but always report
  *   `configured: false`, so Settings shows its "not enabled yet" state.
  */
@@ -19,6 +21,7 @@ import {
   deleteExercise,
   deleteSession,
   deleteTemplate,
+  importWorkbook,
   loadState,
   saveSession,
   updateExercise,
@@ -146,6 +149,15 @@ export default async function handler(request: Request, context: Context): Promi
         unchanged: 0,
       });
     return json({ error: "OneDrive sync is not enabled on this deployment." }, 501);
+  }
+
+  /* ---------------- workbook import ---------------- */
+
+  if (pathname === "/api/import" && request.method === "POST") {
+    const payload = (await body(request)) as { dryRun?: unknown } | null;
+    const r = await importWorkbook(payload, !!payload?.dryRun);
+    // The summary is what the Settings preview renders, so return it whole.
+    return result(r);
   }
 
   /* ---------------- sessions ---------------- */

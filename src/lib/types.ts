@@ -64,6 +64,18 @@ export interface Bootstrap {
   onedrive: { connected: boolean };
 }
 
+/** What an import of a parsed workbook actually changed (POST /api/import). */
+export interface ImportSummary {
+  applied: boolean; // false for a preview
+  sessionsAdded: string[]; // dates the app had never seen
+  sessionsUpdated: string[]; // dates replaced by the file's version
+  sessionsIgnored: number; // rows with no usable set
+  exercisesAdded: string[];
+  exercisesMatched: string[]; // already present — left untouched
+  templatesAdded: string[];
+  templatesSkipped: string[]; // already present — yours was kept
+}
+
 /** OneDrive / Excel sync state (GET /api/onedrive/status). */
 export interface OdStatus {
   configured: boolean;

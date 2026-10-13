@@ -19,6 +19,12 @@ interface DataContextValue {
   /** "idle" | "saving" | "saved" | "error" — reflected in the log screen. */
   saveState: "idle" | "saving" | "saved" | "error";
   reload: () => Promise<void>;
+  /**
+   * Refetch without blanking the app with the splash screen. Use this after an
+   * action that should leave the current page — and its confirmation message —
+   * on screen.
+   */
+  reloadQuiet: () => Promise<void>;
   clearAuthError: () => void;
   /** Two-way OneDrive sync; refreshes local data if the sheet changed. */
   syncNow: () => Promise<SyncResult>;
@@ -244,6 +250,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       needsAuth,
       saveState,
       reload,
+      reloadQuiet: refreshQuiet,
       clearAuthError: () => setNeedsAuth(false),
       syncNow,
       saveSession,
@@ -262,6 +269,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       needsAuth,
       saveState,
       reload,
+      refreshQuiet,
       syncNow,
       saveSession,
       deleteSession,

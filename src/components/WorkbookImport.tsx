@@ -1,0 +1,224 @@
+/**
+ * Import a local .xlsx workout log.
+ *
+ * The workbook is parsed in the browser (`src/lib/workbook.ts`), so the file
+ * never leaves the device; only the resulting rows are sent to `/api/import`.
+ * Applying is always preceded by a dry run, so the button states exactly what
+ * will change before anything is written.
+ */
+
+import { useRef, useState } from "react";
+import { Check, FileSpreadsheet, Upload } from "lucide-react";
+import { api } from "../lib/api";
+import type { ImportSummary } from "../lib/types";
+import { parseWorkbook, type Sheet, type WorkbookImport } from "../lib/workbook";
+import { useData } from "../state/store";
+
+type Stage =
+  | { kind: "idle" }
+  | { kind: "reading" }
+  | { kind: "ready"; file: string; workbook: WorkbookImport; preview: ImportSummary }
+  | { kind: "applying"; file: string; preview: ImportSummary }
+  | { kind: "done"; file: string; applied: ImportSummary };
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function describe(p: ImportSummary) {
+  const bits: string[] = [];
+  const inFile = p.sessionsAdded.length + p.sessionsUpdated.length;
+  bits.push(`${plural(inFile, "session")} in the file`);
+  if (p.exercisesAdded.length) bits.push(`${plural(p.exercisesAdded.length, "new exercise")}`);
+  const plans = p.templatesAdded.length + p.templatesSkipped.length;
+  if (plans) bits.push(`${plural(plans, "day plan")}`);
+  return bits.join(" · ");
+}
+
+export default function WorkbookImport() {
+  const { reloadQuiet } = useData();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [stage, setStage] = useState<Stage>({ kind: "idle" });
+  const [error, setError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+  /** Parse locally, then ask the server what it *would* change. */
+  async function inspect(file: File) {
+    setError(null);
+    setStage({ kind: "reading" });
+    try {
+      if (!/\.xlsx?$/i.test(file.name)) throw new Error("Pick the .xlsx workbook (Excel files only).");
+      // Loaded on demand: the reader is only needed once someone picks a file.
+      const { default: readXlsxFile } = await import("read-excel-file/browser");
+      // The library declares cells as `typeof Date` where it means `Date`.
+      const sheets = (await readXlsxFile(file)) as unknown as Sheet[];
+      const workbook = parseWorkbook(sheets);
+      const preview = await api.importWorkbook(workbook, true);
+      setStage({ kind: "ready", file: file.name, workbook, preview });
+    } catch (e) {
+      setStage({ kind: "idle" });
+      setError(message(e));
+    }
+  }
+
+  async function apply(file: string, workbook: WorkbookImport, preview: ImportSummary) {
+    setError(null);
+    setStage({ kind: "applying", file, preview });
+    try {
+      const applied = await api.importWorkbook(workbook, false);
+      // Quiet, so the confirmation below survives rather than being replaced by
+      // the app-wide splash while the data refetches.
+      await reloadQuiet();
+      setStage({ kind: "done", file, applied });
+    } catch (e) {
+      setError(message(e));
+      setStage({ kind: "ready", file, workbook, preview });
+    }
+  }
+
+  const reset = () => {
+    setError(null);
+    setStage({ kind: "idle" });
+    if (fileInput.current) fileInput.current.value = "";
+  };
+
+  const busy = stage.kind === "reading" || stage.kind === "applying";
+  const pending =
+    stage.kind === "ready" ? stage.preview.sessionsAdded.length + stage.preview.sessionsUpdated.length : 0;
+
+  return (
+    <section className="card p-4">
+      <h2 className="text-sm font-semibold text-white">Import from Excel</h2>
+      <p className="mb-3 text-xs text-slate-500">
+        Read a local <span className="text-slate-400">Gym.xlsx</span> right here in the browser — the file is never
+        uploaded. Sessions on the dates in the file are replaced by the file&rsquo;s version; other dates, notes and
+        your own exercises are left alone.
+      </p>
+
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void inspect(file);
+        }}
+      />
+
+      {(stage.kind === "idle" || stage.kind === "reading") && (
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            const file = e.dataTransfer.files?.[0];
+            if (file) void inspect(file);
+          }}
+          className={`flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-6 text-center transition ${
+            dragging ? "border-emerald-500/70 bg-emerald-500/5" : "border-line"
+          }`}
+        >
+          <FileSpreadsheet className="h-6 w-6 text-slate-600" />
+          <button className="btn-ghost" onClick={() => fileInput.current?.click()} disabled={busy}>
+            <Upload className="h-4 w-4" /> {busy ? "Reading…" : "Choose workbook"}
+          </button>
+          <p className="text-[11px] text-slate-600">or drop the file here</p>
+        </div>
+      )}
+
+      {stage.kind === "ready" && (
+        <div className="space-y-3">
+          <p className="text-xs text-slate-400">
+            <span className="font-medium text-white">{stage.file}</span> · sheet &ldquo;{stage.workbook.sheet}&rdquo; ·{" "}
+            {describe(stage.preview)}
+          </p>
+          <dl className="space-y-1 text-xs">
+            <Row
+              label="New sessions"
+              value={stage.preview.sessionsAdded.length ? stage.preview.sessionsAdded.join(", ") : "none"}
+              tone={stage.preview.sessionsAdded.length ? "ok" : "muted"}
+            />
+            <Row
+              label="Replaced"
+              value={
+                stage.preview.sessionsUpdated.length ? stage.preview.sessionsUpdated.join(", ") : "none — nothing gone"
+              }
+              tone={stage.preview.sessionsUpdated.length ? "warn" : "muted"}
+            />
+            <Row
+              label="New exercises"
+              value={stage.preview.exercisesAdded.length ? stage.preview.exercisesAdded.join(", ") : "none — all known"}
+              tone={stage.preview.exercisesAdded.length ? "ok" : "muted"}
+            />
+            <Row
+              label="Day plans"
+              value={
+                stage.preview.templatesAdded.length
+                  ? `added ${stage.preview.templatesAdded.join(", ")}`
+                  : `${stage.preview.templatesSkipped.length} kept as yours`
+              }
+              tone={stage.preview.templatesAdded.length ? "ok" : "muted"}
+            />
+            {stage.preview.sessionsIgnored > 0 && (
+              <Row label="Skipped" value={`${plural(stage.preview.sessionsIgnored, "date")} with no useable set`} tone="muted" />
+            )}
+          </dl>
+          <div className="flex flex-wrap gap-2">
+            <button
+              className="btn-primary"
+              disabled={!pending}
+              onClick={() => void apply(stage.file, stage.workbook, stage.preview)}
+            >
+              <Upload className="h-4 w-4" /> {pending ? `Import ${plural(pending, "session")}` : "Nothing to import"}
+            </button>
+            <button className="btn-ghost" onClick={reset}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {stage.kind === "applying" && (
+        <p className="text-xs text-slate-400">
+          Importing {stage.preview.sessionsAdded.length + stage.preview.sessionsUpdated.length} sessions…
+        </p>
+      )}
+
+      {stage.kind === "done" && (
+        <div className="space-y-2">
+          <p className="flex items-center gap-1.5 text-xs text-emerald-300">
+            <Check className="h-4 w-4" />
+            {stage.file}: {stage.applied.sessionsAdded.length} added
+            {stage.applied.sessionsUpdated.length ? `, ${stage.applied.sessionsUpdated.length} replaced` : ""}
+            {stage.applied.exercisesAdded.length ? ` · new exercises: ${stage.applied.exercisesAdded.join(", ")}` : ""}
+          </p>
+          <button className="btn-ghost" onClick={reset}>
+            Import another file
+          </button>
+        </div>
+      )}
+
+      {error && <p className="mt-3 text-xs text-red-300">{error}</p>}
+    </section>
+  );
+}
+
+function Row({ label, value, tone }: { label: string; value: string; tone: "ok" | "warn" | "muted" }) {
+  return (
+    <div className="flex gap-2">
+      <dt className="w-28 shrink-0 text-slate-500">{label}</dt>
+      <dd
+        className={
+          tone === "ok" ? "text-emerald-300" : tone === "warn" ? "text-amber-300" : "text-slate-500"
+        }
+      >
+        {value}
+      </dd>
+    </div>
+  );
+}

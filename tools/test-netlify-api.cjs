@@ -19,6 +19,7 @@ const esbuild = require("esbuild");
 const ROOT = path.resolve(__dirname, "..");
 const OUT = path.join(ROOT, ".tmp", "netlify-api.mjs");
 const DATA = path.join(ROOT, ".data", "state.json");
+const SEED = path.join(ROOT, "data", "seed.json");
 
 const PASSPHRASE = "correct horse battery staple";
 const SECRET = "test-session-secret";
@@ -27,6 +28,22 @@ const BASE = "http://localhost:8888";
 let handler;
 let cookie = "";
 let passed = 0;
+
+/** The seed is generated from the workbook by tools/extract_gym.py. */
+const seedFile = JSON.parse(fs.readFileSync(SEED, "utf8"));
+const seededSessions = seedFile.sessions.length;
+
+/** seed.json spells the sort position `order`; the app calls it order_index. */
+const wantExercise = (e) => ({
+  id: e.id,
+  name: e.name,
+  group: e.group,
+  formula: e.formula,
+  warmup_slots: e.warmup_slots,
+  working_sets: e.working_sets,
+  order_index: e.order,
+});
+const wantSession = (s) => ({ date: s.date, template_id: null, notes: null, items: s.items });
 
 function check(name) {
   passed += 1;
@@ -88,6 +105,7 @@ async function main() {
     ["PUT", "/api/sessions/2026-10-13"],
     ["DELETE", "/api/sessions/2026-10-13"],
     ["POST", "/api/exercises"],
+    ["POST", "/api/import"],
     ["GET", "/api/onedrive/status"],
   ]) {
     const res = await call(req(method, p, { body: method === "PUT" ? { items: [] } : undefined }));
@@ -103,6 +121,8 @@ async function main() {
     assert.equal(none.status, 403);
     const nullOrigin = await call(req("PUT", "/api/sessions/2026-10-13", { origin: "null", body: { items: [] } }));
     assert.equal(nullOrigin.status, 403);
+    const importRes = await call(req("POST", "/api/import", { origin: "https://evil.example", body: { sessions: [] } }));
+    assert.equal(importRes.status, 403);
     check("cross-origin and origin-less mutations are rejected with 403");
   }
 
@@ -151,9 +171,11 @@ async function main() {
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("cache-control"), "private, no-store");
     seeded = body;
-    assert.equal(body.exercises.length, 23, "23 exercises seeded");
-    assert.equal(body.templates.length, 3, "3 day plans seeded");
-    assert.equal(body.sessions.length, 9, "9 sessions seeded");
+    // Compare against the extractor's own output rather than a count, so this
+    // keeps holding when the workbook grows.
+    assert.deepEqual(body.exercises, seedFile.exercises.map(wantExercise), "exercises match the seed file");
+    assert.deepEqual(body.templates, seedFile.templates, "day plans match the seed file");
+    assert.deepEqual(body.sessions, seedFile.sessions.map(wantSession), "sessions match the seed file");
     assert.deepEqual(body.onedrive, { connected: false });
     const bench = body.exercises.find((e) => e.id === "bench");
     assert.deepEqual(bench, {
@@ -169,7 +191,9 @@ async function main() {
       body.templates.find((t) => t.id === "legs-day").items.map((i) => i.exercise_id),
       ["squat", "leg-extensions-machine", "leg-curls-machine", "leg-press-machine", "adductor-machine", "bulgarian-split-squats"],
     );
-    check("first bootstrap seeds 23 exercises, 3 plans and 9 sessions");
+    check(
+      `first bootstrap seeds the extractor's own data exactly (${seedFile.exercises.length} exercises, ${seedFile.templates.length} plans, ${seededSessions} sessions)`,
+    );
   }
 
   // 8. OneDrive reports itself as not enabled (parked, as the UI expects).
@@ -214,14 +238,14 @@ async function main() {
       notes: "ported",
       items: draft.items,
     });
-    assert.equal(after.sessions.length, 10);
+    assert.equal(after.sessions.length, seededSessions + 1);
     check("saving a workout persists it and reads back exactly");
 
     const del = await call(req("DELETE", "/api/sessions/2026-10-13"));
     assert.equal(del.status, 200);
     const cleared = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
     assert.equal(cleared.sessions.find((s) => s.date === "2026-10-13"), undefined);
-    assert.equal(cleared.sessions.length, 9);
+    assert.equal(cleared.sessions.length, seededSessions);
     check("deleting a workout removes it");
 
     // Empty payload also clears the day (same rule as the Worker).
@@ -294,7 +318,162 @@ async function main() {
     check("templates create, replace items with clamping, and delete");
   }
 
-  // 13. Session cookie integrity.
+  // 13. Workbook import: a dry run reports but never writes; applying merges.
+  let afterImport;
+  let finalCounts;
+  {
+    const addedDate = "2026-10-20";
+    const sharedDate = "2026-10-05"; // already in the seed
+    const editedDate = "2026-10-18"; // logged in the app, with notes
+
+    // A day the user logged themselves, so the import has something to lose.
+    await call(
+      req("PUT", `/api/sessions/${editedDate}`, {
+        body: {
+          template_id: "legs-day",
+          notes: "felt strong",
+          items: [{ exercise_id: "squat", sets: [{ warmup: false, reps: 5, weight: 90 }] }],
+        },
+      }),
+    );
+
+    const payload = {
+      exercises: [
+        // Same id and same name as the seeded exercise, but different settings:
+        // the stored version must win.
+        { id: "bench", name: "Bench", group: "PUSH", formula: "brzycki", warmup_slots: 0, working_sets: 1, order_index: 0 },
+        { id: "horse-stance-squat", name: "Horse stance squat", group: "LEGS", formula: "brzycki", warmup_slots: 1, working_sets: 3, order_index: 1 },
+      ],
+      templates: [
+        { id: "legs-day", name: "Legs", items: [{ exercise_id: "squat", target_sets: 9 }] },
+        { id: "full-body", name: "Full body", items: [{ exercise_id: "horse-stance-squat", target_sets: 4 }, { exercise_id: "ghost", target_sets: 4 }] },
+      ],
+      sessions: [
+        { date: addedDate, items: [{ exercise_id: "horse-stance-squat", sets: [{ warmup: true, reps: 10, weight: 20 }, { warmup: false, reps: 8, weight: 60 }] }] },
+        { date: sharedDate, items: [{ exercise_id: "bench", sets: [{ warmup: false, reps: 3, weight: 110 }] }] },
+        { date: editedDate, items: [{ exercise_id: "squat", sets: [{ warmup: false, reps: 4, weight: 95 }] }] },
+        { date: "2026-10-21", items: [{ exercise_id: "ghost", sets: [{ warmup: false, reps: 5, weight: 50 }] }] },
+      ],
+    };
+
+    const dry = await jsonAfter(await call(req("POST", "/api/import", { body: { dryRun: true, ...payload } })));
+    assert.equal(dry.res.status, 200);
+    assert.equal(dry.body.applied, false);
+    assert.deepEqual(dry.body.sessionsAdded, [addedDate]);
+    assert.deepEqual(dry.body.sessionsUpdated, [sharedDate, editedDate]);
+    assert.deepEqual(dry.body.exercisesAdded, ["Horse stance squat"]);
+    assert.deepEqual(dry.body.exercisesMatched, ["Bench"]);
+    assert.deepEqual(dry.body.templatesAdded, ["Full body"]);
+    assert.deepEqual(dry.body.templatesSkipped, ["Legs"]);
+    assert.equal(dry.body.sessionsIgnored, 1, "the date holding only an unknown exercise is skipped");
+
+    const untouched = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
+    assert.equal(untouched.sessions.length, seededSessions + 1, "a dry run writes nothing");
+    assert.equal(untouched.exercises.find((e) => e.id === "horse-stance-squat"), undefined);
+    check("a dry run reports what would change and writes nothing");
+
+    const applied = await jsonAfter(await call(req("POST", "/api/import", { body: payload })));
+    assert.equal(applied.res.status, 200);
+    assert.equal(applied.body.applied, true);
+
+    afterImport = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
+    assert.equal(afterImport.sessions.length, seededSessions + 2, "one date added, one kept from before");
+
+    const added = afterImport.sessions.find((s) => s.date === addedDate);
+    assert.deepEqual(added.items, payload.sessions[0].items, "the file's sets land verbatim");
+    assert.equal(added.template_id, null);
+    assert.equal(
+      afterImport.sessions.find((s) => s.date === "2026-10-21"),
+      undefined,
+      "a date whose only exercise is unknown is not created",
+    );
+
+    const replaced = afterImport.sessions.find((s) => s.date === sharedDate);
+    assert.deepEqual(replaced.items, payload.sessions[1].items, "a shared date is replaced by the file");
+
+    const mnote = afterImport.sessions.find((s) => s.date === editedDate);
+    assert.deepEqual(mnote.items, payload.sessions[2].items);
+    assert.equal(mnote.notes, "felt strong", "notes survive an import");
+    assert.equal(mnote.template_id, "legs-day", "the chosen day plan survives an import");
+
+    const newExercise = afterImport.exercises.find((e) => e.id === "horse-stance-squat");
+    assert.deepEqual(newExercise, {
+      id: "horse-stance-squat",
+      name: "Horse stance squat",
+      group: "LEGS",
+      formula: "brzycki",
+      warmup_slots: 1,
+      working_sets: 3,
+      order_index: seedFile.exercises.length,
+    });
+    const bench = afterImport.exercises.find((e) => e.id === "bench");
+    assert.equal(bench.working_sets, 4, "a matched exercise keeps its stored settings");
+    assert.equal(bench.formula, "exponential055");
+    assert.equal(afterImport.exercises.length, seedFile.exercises.length + 1);
+
+    assert.deepEqual(
+      afterImport.templates.find((t) => t.id === "legs-day"),
+      seedFile.templates.find((t) => t.id === "legs-day"),
+      "an existing day plan beats the file's version",
+    );
+    assert.deepEqual(afterImport.templates.find((t) => t.id === "full-body"), {
+      id: "full-body",
+      name: "Full body",
+      items: [{ exercise_id: "horse-stance-squat", target_sets: 4 }],
+    }, "a new day plan is added with unknown exercises dropped");
+    check("applying adds new dates, replaces shared ones and preserves notes, plans and your own exercise settings");
+  }
+
+  // 14. Import validation and hostile payloads.
+  {
+    assert.equal((await call(req("POST", "/api/import", { body: { sessions: "nope" } }))).status, 400);
+    assert.equal((await call(req("POST", "/api/import", { body: {} }))).status, 400);
+    assert.equal((await call(req("POST", "/api/import", { body: "nope" }))).status, 400);
+
+    const empty = await jsonAfter(await call(req("POST", "/api/import", { body: { sessions: [] } })));
+    assert.equal(empty.res.status, 200);
+    assert.equal(empty.body.sessionsAdded.length, 0);
+
+    // Anything the reader could not make sense of is dropped, not stored.
+    const junk = await jsonAfter(
+      await call(
+        req("POST", "/api/import", {
+          body: {
+            exercises: [
+              { id: "../evil", name: "Traversal" },
+              { id: "ok-id", name: "   " },
+              { id: "fine", name: "Fine", group: "NOPE", formula: "nope", warmup_slots: 99, working_sets: -4 },
+            ],
+            sessions: [
+              { date: "2026-13-45", items: [{ exercise_id: "fine", sets: [{ reps: 5 }] }] },
+              { date: "not-a-date", items: [] },
+              { date: "2026-10-22", items: [{ exercise_id: "fine", sets: [] }] },
+              { date: "2026-10-23", items: [{ exercise_id: "fine", sets: [{ warmup: false, reps: 1e9, weight: 1e9 }] }] },
+            ],
+          },
+        }),
+      ),
+    );
+    assert.deepEqual(junk.body.exercisesAdded, ["Fine"], "bad slugs and blank names are refused");
+    assert.deepEqual(junk.body.sessionsAdded, ["2026-10-23"], "only the well-formed date with a real set survives");
+
+    const clamped = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
+    const fine = clamped.exercises.find((e) => e.id === "fine");
+    assert.deepEqual(
+      { group: fine.group, formula: fine.formula, warmup_slots: fine.warmup_slots, working_sets: fine.working_sets },
+      { group: "PUSH", formula: "brzycki", warmup_slots: 6, working_sets: 1 },
+      "out-of-range exercise settings fall back to the defaults",
+    );
+    assert.deepEqual(
+      clamped.sessions.find((s) => s.date === "2026-10-23").items[0].sets,
+      [{ warmup: false, reps: 999, weight: 2000 }],
+      "absurd reps and weights are clamped like every other write",
+    );
+    check("malformed imports are rejected and impossible values are clamped");
+    finalCounts = clamped;
+  }
+
+  // 15. Session cookie integrity.
   {
     const value = cookie.split("=")[1];
     const exp = value.split(".")[0];
@@ -311,7 +490,7 @@ async function main() {
     check("forged, extended, expired and malformed cookies are all rejected");
   }
 
-  // 14. Missing configuration fails loudly but still exposes the sign-in UI.
+  // 16. Missing configuration fails loudly but still exposes the sign-in UI.
   {
     delete process.env.APP_PASSPHRASE;
     delete process.env.SESSION_SECRET;
@@ -326,7 +505,7 @@ async function main() {
     check("missing secrets give a clear 503 on sign-in");
   }
 
-  // 15. Sign out clears the cookie; data survives.
+  // 17. Sign out clears the cookie; data survives.
   {
     const out = await call(req("POST", "/api/logout"));
     assert.equal(out.status, 200);
@@ -335,8 +514,8 @@ async function main() {
     assert.equal((await call(req("GET", "/api/bootstrap"))).status, 401);
     assert.ok(fs.existsSync(DATA), "state file persisted");
     const persisted = JSON.parse(fs.readFileSync(DATA, "utf8"));
-    assert.equal(persisted.exercises.length, 23);
-    assert.equal(persisted.sessions.length, 9);
+    assert.equal(persisted.exercises.length, finalCounts.exercises.length);
+    assert.equal(persisted.sessions.length, finalCounts.sessions.length);
     assert.equal(persisted.seeded, true);
     check("sign-out clears the session and the data persists");
   }

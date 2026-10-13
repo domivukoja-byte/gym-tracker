@@ -8,7 +8,7 @@
  *   APP_PASSPHRASE=... SESSION_SECRET=... npm run dev:netlify
  *   -> http://localhost:8899
  *
- * Run `npm run build:web` first.
+ * Run `npm run build` first.
  */
 
 const http = require("node:http");
@@ -36,7 +36,7 @@ const TYPES = {
 
 async function main() {
   if (!fs.existsSync(path.join(DIST, "index.html"))) {
-    console.error("dist/index.html is missing — run `npm run build:web` first.");
+    console.error("dist/index.html is missing — run `npm run build` first.");
     process.exit(1);
   }
   if (!process.env.APP_PASSPHRASE || !process.env.SESSION_SECRET) {

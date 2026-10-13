@@ -1,6 +1,7 @@
 /** Thin JSON API client. 401s bubble up as AuthError so the app can show sign-in. */
 
-import type { Bootstrap, Exercise, OdStatus, Session, SyncResult } from "./types";
+import type { Bootstrap, Exercise, ImportSummary, OdStatus, Session, SyncResult } from "./types";
+import type { WorkbookImport } from "./workbook";
 
 export class AuthError extends Error {
   constructor() {
@@ -28,6 +29,9 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export type SessionDraft = Omit<Session, "date">;
+
+/** Netlify caps a function request body at ~6 MB; fail clearly well before that. */
+const MAX_IMPORT_BYTES = 4_000_000;
 
 export const api = {
   /** Exchange the passphrase for a session cookie (surfaces the server's reason on failure). */
@@ -78,6 +82,24 @@ export const api = {
   ) => req<{ ok: true }>(`/api/templates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteTemplate: (id: string) =>
     req<{ ok: true }>(`/api/templates/${id}`, { method: "DELETE" }),
+
+  /**
+   * Merge a workbook parsed in the browser. `dryRun` returns the same summary
+   * without writing, which is what the preview in Settings shows.
+   */
+  importWorkbook: (workbook: Omit<WorkbookImport, "sheet">, dryRun: boolean) => {
+    const payload = JSON.stringify({
+      dryRun,
+      exercises: workbook.exercises,
+      templates: workbook.templates,
+      sessions: workbook.sessions,
+    });
+    if (payload.length > MAX_IMPORT_BYTES)
+      throw new Error(
+        `That workbook holds far too much history to send at once (${Math.round(payload.length / 1e6)} MB of sets). Import it in smaller files.`,
+      );
+    return req<ImportSummary & { ok: true }>("/api/import", { method: "POST", body: payload });
+  },
 
   onedriveStatus: () => req<OdStatus>("/api/onedrive/status"),
   onedriveConnect: (shareUrl: string) =>

@@ -6,8 +6,9 @@ Cloud workout log for resistance training — replaces `Gym.xlsx`.
 - **Backend**: one Netlify Function (`netlify/functions/api.ts`) serving `/api/*`
 - **Storage**: a single JSON document in Netlify Blobs — `.data/state.json` when running off Netlify
 - **Sign-in**: a single-user passphrase exchanged for a signed HttpOnly session cookie
-- **Data**: your 9 Excel sessions, 23 exercises and day-plan templates are seeded on first
-  sign-in (`data/seed.json`, regenerated with `npm run seed`)
+- **Data**: the workbook's 11 sessions, 23 exercises and 3 day-plan templates are seeded on
+  first sign-in (`data/seed.json`, regenerated with `npm run seed`)
+- **Updates**: an edited `Gym.xlsx` can be imported straight from Settings — see below
 
 There is no third-party login provider and no other backend: the app owns its own auth,
 storage and API.
@@ -28,14 +29,33 @@ Until both are set, sign-in answers 503 explaining what is missing and the app s
 out. Nothing secret is baked into the build, and no session cookie is ever readable by
 JavaScript.
 
+## Importing an updated workbook
+
+When `Gym.xlsx` changes, Settings → **Import from Excel** brings the new rows in. Pick the
+file (or drop it on the card); it is read **in the browser** — the workbook itself is never
+uploaded, only the rows it contains.
+
+Nothing is written until you confirm. First a dry run, which reports exactly what the file
+would change:
+
+| | |
+| --- | --- |
+| **Sessions** | the dates present in the file replace those dates in the app; every other date is untouched |
+| **Notes & day plan** | carried over on a replaced date — a spreadsheet has no such fields |
+| **Exercises** | matched by id, then by name; only genuinely new ones are added, and an existing one is never modified |
+| **Day plans** | added only when that id is missing, so a plan you have customised always wins |
+
+The parser (`src/lib/workbook.ts`) is pinned to the extractor that produces `data/seed.json`;
+`npm test` asserts the two agree on the real workbook, cell for cell.
+
 ## Commands
 
 ```sh
 npm install
 npm run typecheck    # tsc --noEmit
 npm run build        # dist/ — the SPA
-npm test             # end-to-end API test (bundles the function like Netlify does)
-npm run seed         # re-extract the seed from Gym.xlsx
+npm test             # API suite, then the workbook-parser parity suite
+npm run seed         # re-extract the seed from Gym.xlsx (Python + openpyxl)
 ```
 
 ### Local development
@@ -54,9 +74,14 @@ itself. For hot reload, run `npm run dev` alongside it — Vite proxies `/api` t
 - `src/` — SPA (pages: Dashboard, Log, History, Exercises, Settings)
 - `netlify/functions/api.ts` — the API: routing, auth and every endpoint
 - `netlify/lib/` — passphrase sessions, the store adapter and the data model
+- `src/lib/workbook.ts` — reads a workbook grid into app data (pure; no spreadsheet library)
+- `src/components/WorkbookImport.tsx` — the Settings import card
 - `data/seed.json` — Excel history export
-- `tools/` — the local stack, the API test and the Excel extractor
+- `tools/` — the local stack, the API test, the parity test and the Excel extractor
 - e1RM formulas live in `src/lib/fitness.ts`, transcribed exactly from the workbook's 1RM calc sheet.
+
+`read-excel-file` is loaded on demand, so its ~52 kB is a separate chunk that only downloads
+when someone opens the import card.
 
 ## Security notes
 

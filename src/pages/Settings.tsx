@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import type { OdStatus, SyncResult } from "../lib/types";
 import { useData, useSessions } from "../state/store";
 import { defaultRestSeconds, setDefaultRestSeconds } from "../components/RestTimer";
+import WorkbookImport from "../components/WorkbookImport";
 
 const REST_CHOICES = [60, 90, 120, 180, 240];
 
@@ -186,6 +187,8 @@ export default function Settings() {
           </button>
         </div>
       </section>
+
+      <WorkbookImport />
 
       <section className="card p-4">
         <h2 className="text-sm font-semibold text-white">OneDrive spreadsheet sync</h2>

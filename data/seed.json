@@ -256,19 +256,7 @@
      "target_sets": 4
     },
     {
-     "exercise_id": "front-rows-barbell",
-     "target_sets": 4
-    },
-    {
-     "exercise_id": "romanian-deadlift",
-     "target_sets": 4
-    },
-    {
      "exercise_id": "preacher-curls",
-     "target_sets": 4
-    },
-    {
-     "exercise_id": "trap-fly",
      "target_sets": 4
     },
     {
@@ -1914,6 +1902,371 @@
        "warmup": false,
        "reps": 5,
        "weight": 14.0
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "date": "2026-10-11",
+   "items": [
+    {
+     "exercise_id": "bench",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 10,
+       "weight": 60.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 85.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 85.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 85.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 80.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "incline-dumbells",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 8,
+       "weight": 30.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 36.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 36.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 36.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "overhead-press-db",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 8,
+       "weight": 20.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 26.0
+      },
+      {
+       "warmup": false,
+       "reps": 6,
+       "weight": 26.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 26.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "abs",
+     "sets": [
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 2.5
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 2.5
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 2.5
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 2.5
+      }
+     ]
+    },
+    {
+     "exercise_id": "triceps-pulldowns-ropes",
+     "sets": [
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 25.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 28.0
+      },
+      {
+       "warmup": false,
+       "reps": 7,
+       "weight": 28.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 25.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "lat-raises-dumbells",
+     "sets": [
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 14.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 14.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 14.0
+      },
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 14.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "dips",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 8,
+       "weight": 73.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 103.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 103.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 103.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "chest-fly-seated",
+     "sets": [
+      {
+       "warmup": false,
+       "reps": 9,
+       "weight": 25.0
+      },
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 25.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 25.0
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "date": "2026-10-12",
+   "items": [
+    {
+     "exercise_id": "pullups",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 8,
+       "weight": 73.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 83.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 93.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 93.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 93.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "rotating-biceps-curls-dumbells",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 8,
+       "weight": 16.0
+      },
+      {
+       "warmup": false,
+       "reps": 7,
+       "weight": 20.0
+      },
+      {
+       "warmup": false,
+       "reps": 7,
+       "weight": 20.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "preacher-curls",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 10,
+       "weight": 30.0
+      },
+      {
+       "warmup": false,
+       "reps": 11,
+       "weight": 35.0
+      },
+      {
+       "warmup": false,
+       "reps": 9,
+       "weight": 35.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 35.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 35.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "front-row-cables",
+     "sets": [
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 60.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 65.0
+      },
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 65.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "incline-dumbell-curls",
+     "sets": [
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 16.0
+      },
+      {
+       "warmup": false,
+       "reps": 6,
+       "weight": 16.0
+      },
+      {
+       "warmup": false,
+       "reps": 6,
+       "weight": 14.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "squat",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 8,
+       "weight": 60.0
+      },
+      {
+       "warmup": true,
+       "reps": 8,
+       "weight": 80.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 100.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 100.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 100.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 100.0
       }
      ]
     }
