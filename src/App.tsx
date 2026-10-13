@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Route, Routes } from "react-router-dom";
 import { Dumbbell } from "lucide-react";
-import { api, type AuthMode } from "./lib/api";
+import { api } from "./lib/api";
 import { DataProvider, useData } from "./state/store";
 import Nav from "./components/Nav";
 import { RestTimerBar, RestTimerProvider, useRestTimer } from "./components/RestTimer";
@@ -13,23 +13,9 @@ import Settings from "./pages/Settings";
 
 function SignIn() {
   const { reload } = useData();
-  const [mode, setMode] = useState<AuthMode | null>(null);
   const [passphrase, setPassphrase] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    api
-      .authMode()
-      .then((m) => {
-        if (alive) setMode(m);
-      })
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -58,32 +44,24 @@ function SignIn() {
           Your workouts, sets and 1RM progress — synced to the cloud.
         </p>
       </div>
-      {mode === null ? (
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-line border-t-emerald-400" />
-      ) : mode === "passphrase" ? (
-        <form className="flex w-full max-w-xs flex-col gap-2" onSubmit={submit}>
-          <label className="text-left text-xs text-slate-500" htmlFor="passphrase">
-            Passphrase
-          </label>
-          <input
-            id="passphrase"
-            className="field w-full text-center"
-            type="password"
-            autoComplete="current-password"
-            autoFocus
-            value={passphrase}
-            onChange={(e) => setPassphrase(e.target.value)}
-          />
-          <button className="btn-primary px-5 py-3 text-base" type="submit" disabled={busy || !passphrase}>
-            {busy ? "Signing in…" : "Sign in"}
-          </button>
-          {error && <p className="text-xs text-red-300">{error}</p>}
-        </form>
-      ) : (
-        <a className="btn-primary px-5 py-3 text-base" href="/auth/freebuff/signin?returnTo=/">
-          Sign in with Freebuff
-        </a>
-      )}
+      <form className="flex w-full max-w-xs flex-col gap-2" onSubmit={submit}>
+        <label className="text-left text-xs text-slate-500" htmlFor="passphrase">
+          Passphrase
+        </label>
+        <input
+          id="passphrase"
+          className="field w-full text-center"
+          type="password"
+          autoComplete="current-password"
+          autoFocus
+          value={passphrase}
+          onChange={(e) => setPassphrase(e.target.value)}
+        />
+        <button className="btn-primary px-5 py-3 text-base" type="submit" disabled={busy || !passphrase}>
+          {busy ? "Signing in…" : "Sign in"}
+        </button>
+        {error && <p className="text-xs text-red-300">{error}</p>}
+      </form>
     </div>
   );
 }

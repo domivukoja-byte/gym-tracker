@@ -6,8 +6,8 @@ Cloud workout log for resistance training — replaces `Gym.xlsx`.
 - **Data**: your 9 Excel sessions, 23 exercises and day-plan templates are seeded on first
   sign-in (`data/seed.json`, regenerated with `npm run seed`).
 
-Two backends are kept in this repo; the SPA is shared and picks the matching sign-in flow
-at runtime by calling `GET /api/auth`.
+The app signs in with a single-user passphrase. There is no third-party login provider and
+no Freebuff dependency in the shipped app.
 
 ## Deployment A — Netlify (current)
 
@@ -27,14 +27,16 @@ Build/deploy settings live in `netlify.toml` (command `npm run build:web`, publi
 Until both variables are set, sign-in returns 503 with an explanatory message and the app
 stays signed out.
 
-## Deployment B — Cloudflare Worker on Freebuff Sites (legacy)
+## Deployment B — Cloudflare Worker on Freebuff Sites (legacy, retired)
 
 - **Backend**: Cloudflare Worker (Hono) + D1 (SQL), `Sign in with Freebuff`
 - `worker/` holds the routes, D1 schema/seed (`worker/db.ts`) and the OneDrive sync
 - Deployed from this workspace via the Sites tool; `deploy-manifest.json` is its manifest
 
-The OneDrive/Excel two-way sync lives only in this variant. On Netlify the endpoints exist
-but report `configured: false`, so Settings shows its "not enabled yet" state.
+This variant is no longer served by the SPA — release builds offer the passphrase form only,
+so it now stands alone and is kept for reference (and for its OneDrive/Excel two-way sync).
+The Netlify endpoints for that sync exist but report `configured: false`, so Settings shows
+its "not enabled yet" state. A deployment already running an older build keeps working.
 
 ## Commands
 

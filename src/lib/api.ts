@@ -8,9 +8,6 @@ export class AuthError extends Error {
   }
 }
 
-/** How the deployment we are talking to signs users in. */
-export type AuthMode = "passphrase" | "freebuff";
-
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -33,21 +30,6 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export type SessionDraft = Omit<Session, "date">;
 
 export const api = {
-  /**
-   * Which sign-in flow the server supports. Deployments that do not answer
-   * `/api/auth` (the Worker build) fall back to the hosted Freebuff login.
-   */
-  authMode: async (): Promise<AuthMode> => {
-    try {
-      const res = await fetch("/api/auth", { headers: { Accept: "application/json" } });
-      if (!res.ok) return "freebuff";
-      const data = (await res.json()) as { mode?: string };
-      return data?.mode === "passphrase" ? "passphrase" : "freebuff";
-    } catch {
-      return "freebuff";
-    }
-  },
-
   /** Exchange the passphrase for a session cookie (surfaces the server's reason on failure). */
   login: async (passphrase: string): Promise<void> => {
     const res = await fetch("/api/login", {

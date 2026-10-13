@@ -5,9 +5,8 @@
  * `worker/index.ts`, so the SPA in `src/` is unchanged. The differences are
  * deliberate and deployment-driven:
  *
- * - sign-in is a password-less single-user passphrase (see `lib/session.ts`)
- *   instead of `Sign in with Freebuff`, which cannot redirect to a domain we
- *   do not control;
+ * - sign-in is a single-user passphrase (see `lib/session.ts`) rather than a
+ *   hosted OIDC provider, which could not redirect to a domain we control;
  * - storage is one JSON document (see `lib/state.ts`) instead of D1;
  * - the OneDrive/Excel sync is not enabled on this deployment, and reports
  *   itself as such so Settings renders its "not enabled yet" state.
@@ -101,7 +100,7 @@ export default async function handler(request: Request, context: Context): Promi
   // CSRF first: state-changing requests must be same-origin, signed in or not.
   if (!sameOrigin(request)) return json({ error: "Forbidden origin" }, 403);
 
-  // Public: how this deployment signs in, plus sign in / sign out.
+  // Public: a probe for checking a fresh deployment, plus sign in / sign out.
   if (pathname === "/api/auth" && request.method === "GET") return json({ mode: "passphrase" });
   if (pathname === "/api/login" && request.method === "POST") return login(request, context);
   if (pathname === "/api/logout" && request.method === "POST")
