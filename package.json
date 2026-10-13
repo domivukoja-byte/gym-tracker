@@ -1,0 +1,13 @@
+{
+  "name": "gym-tracker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build && npm run build:worker",
+    "build:worker": "esbuild worker/index.ts --bundle --format=esm --target=es2022 --outfile=worker.js",
+    "worker:dev": "wrangler dev",
+    "seed": "python tools/extract_gym.py"
+  }
+}

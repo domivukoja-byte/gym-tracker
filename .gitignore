@@ -1,0 +1,14 @@
+node_modules/
+dist/
+worker.js
+.dev.vars
+*.log
+
+# local tooling state
+.freebuff/
+.wrangler/
+.tmp/
+
+# OS noise
+.DS_Store
+Thumbs.db
