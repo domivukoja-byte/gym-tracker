@@ -2271,6 +2271,191 @@
      ]
     }
    ]
+  },
+  {
+   "date": "2026-10-14",
+   "items": [
+    {
+     "exercise_id": "bench",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 10,
+       "weight": 60.0
+      },
+      {
+       "warmup": false,
+       "reps": 6,
+       "weight": 85.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 85.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 85.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 80.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "incline-dumbells",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 8,
+       "weight": 30.0
+      },
+      {
+       "warmup": false,
+       "reps": 6,
+       "weight": 36.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 36.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 36.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "overhead-press-db",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 8,
+       "weight": 22.0
+      },
+      {
+       "warmup": false,
+       "reps": 6,
+       "weight": 26.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 26.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 26.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "abs",
+     "sets": [
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 2.5
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 2.5
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 2.5
+      },
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 2.5
+      }
+     ]
+    },
+    {
+     "exercise_id": "triceps-pulldowns-ropes",
+     "sets": [
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 25.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 28.0
+      },
+      {
+       "warmup": false,
+       "reps": 6,
+       "weight": 28.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 25.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "lat-raises-dumbells",
+     "sets": [
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 14.0
+      },
+      {
+       "warmup": false,
+       "reps": 10,
+       "weight": 14.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 14.0
+      },
+      {
+       "warmup": false,
+       "reps": 8,
+       "weight": 14.0
+      }
+     ]
+    },
+    {
+     "exercise_id": "dips",
+     "sets": [
+      {
+       "warmup": true,
+       "reps": 10,
+       "weight": 73.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 103.0
+      },
+      {
+       "warmup": false,
+       "reps": 5,
+       "weight": 103.0
+      },
+      {
+       "warmup": false,
+       "reps": 4,
+       "weight": 103.0
+      }
+     ]
+    }
+   ]
   }
  ]
 }

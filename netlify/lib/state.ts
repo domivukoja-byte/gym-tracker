@@ -1,12 +1,15 @@
 /**
  * Data model and mutations for the Netlify port.
  *
- * One JSON document holds the whole dataset. Validation, clamping and conflict
- * rules are the API contract the SPA was written against, so they stay
- * explicit here rather than being delegated to a database.
+ * One JSON document per account holds that account's whole dataset, so every
+ * function here takes the signed-in username and never trusts the caller to
+ * name someone else's data. Validation, clamping and conflict rules are the API
+ * contract the SPA was written against, so they stay explicit here rather than
+ * being delegated to a database.
  */
 
 import seedJson from "../../data/seed.json";
+import { ownerUsername } from "./accounts";
 import { readDoc, writeDoc } from "./store";
 
 export type MuscleGroup = "PUSH" | "PULL" | "LEGS";
@@ -130,8 +133,13 @@ interface SeedFile {
 
 const seed = seedJson as unknown as SeedFile;
 
-/** The Excel history imported on first use (same data the Worker seeds). */
-function fromSeed(): AppState {
+/**
+ * What an account starts with: the exercise catalogue and day plans the
+ * workbook defines. The logged history goes only to the owner — the first
+ * account in `APP_USERS` — because those sessions are one person's training,
+ * not a default for everyone else.
+ */
+function fromSeed(withHistory: boolean): AppState {
   return {
     seeded: true,
     exercises: seed.exercises.map((e) => ({
@@ -148,23 +156,30 @@ function fromSeed(): AppState {
       name: t.name,
       items: t.items.map((i) => ({ exercise_id: i.exercise_id, target_sets: i.target_sets })),
     })),
-    sessions: seed.sessions.map((s) => ({
-      date: s.date,
-      template_id: null,
-      notes: null,
-      items: s.items.map((i) => ({
-        exercise_id: i.exercise_id,
-        sets: i.sets.map((x) => ({ warmup: !!x.warmup, reps: x.reps, weight: x.weight })),
-      })),
-    })),
+    sessions: withHistory
+      ? seed.sessions.map((s) => ({
+          date: s.date,
+          template_id: null,
+          notes: null,
+          items: s.items.map((i) => ({
+            exercise_id: i.exercise_id,
+            sets: i.sets.map((x) => ({ warmup: !!x.warmup, reps: x.reps, weight: x.weight })),
+          })),
+        }))
+      : [],
   };
 }
 
-export async function loadState(): Promise<AppState> {
-  const doc = await readDoc<AppState>();
+/** Each account owns one document — its name is part of the key, never a client input. */
+export const stateKey = (user: string): string => `state:${user}`;
+
+/** Seeds the account's document on first use, then returns whatever is stored. */
+export async function loadState(user: string): Promise<AppState> {
+  const key = stateKey(user);
+  const doc = await readDoc<AppState>(key);
   if (doc && doc.seeded) return doc;
-  const fresh = fromSeed();
-  await writeDoc(fresh);
+  const fresh = fromSeed(user === ownerUsername());
+  await writeDoc(key, fresh);
   return fresh;
 }
 
@@ -176,12 +191,12 @@ interface SessionPayload {
   items: { exercise_id: string; sets: { warmup: boolean; reps: number | null; weight: number | null }[] }[];
 }
 
-export async function saveSession(date: string, body: unknown): Promise<Result<null>> {
+export async function saveSession(user: string, date: string, body: unknown): Promise<Result<null>> {
   if (!dateOk(date)) return fail(400, "Bad date");
   const p = body as SessionPayload | null;
   if (!p || !Array.isArray(p.items) || p.items.length > 100) return fail(400, "Bad payload");
 
-  const state = await loadState();
+  const state = await loadState(user);
   const known = new Set(state.exercises.map((e) => e.id));
 
   const items: SessionItem[] = [];
@@ -210,21 +225,21 @@ export async function saveSession(date: string, body: unknown): Promise<Result<n
     state.sessions.sort((a, b) => a.date.localeCompare(b.date));
   }
 
-  await writeDoc(state);
+  await writeDoc(stateKey(user), state);
   return ok(null);
 }
 
-export async function deleteSession(date: string): Promise<Result<null>> {
+export async function deleteSession(user: string, date: string): Promise<Result<null>> {
   if (!dateOk(date)) return fail(400, "Bad date");
-  const state = await loadState();
+  const state = await loadState(user);
   state.sessions = state.sessions.filter((s) => s.date !== date);
-  await writeDoc(state);
+  await writeDoc(stateKey(user), state);
   return ok(null);
 }
 
 /* ---------------- exercises ---------------- */
 
-export async function createExercise(body: unknown): Promise<Result<{ id: string }>> {
+export async function createExercise(user: string, body: unknown): Promise<Result<{ id: string }>> {
   const b = body as {
     name?: unknown;
     muscle_group?: unknown;
@@ -234,7 +249,7 @@ export async function createExercise(body: unknown): Promise<Result<{ id: string
   } | null;
   if (!b || typeof b.name !== "string" || !b.name.trim()) return fail(400, "Name required");
 
-  const state = await loadState();
+  const state = await loadState(user);
   const base = slugify(b.name, "exercise");
   const taken = new Set(state.exercises.map((e) => e.id));
   let id = base;
@@ -252,16 +267,16 @@ export async function createExercise(body: unknown): Promise<Result<{ id: string
     order_index: maxOrder + 1,
   });
 
-  await writeDoc(state);
+  await writeDoc(stateKey(user), state);
   return ok({ id });
 }
 
-export async function updateExercise(id: string, body: unknown): Promise<Result<null>> {
+export async function updateExercise(user: string, id: string, body: unknown): Promise<Result<null>> {
   if (!slugOk(id)) return fail(400, "Bad id");
   const b = body as Record<string, unknown> | null;
   if (!b) return fail(400, "Bad payload");
 
-  const state = await loadState();
+  const state = await loadState(user);
   const cur = state.exercises.find((e) => e.id === id);
   if (!cur) return fail(404, "Not found");
 
@@ -271,13 +286,13 @@ export async function updateExercise(id: string, body: unknown): Promise<Result<
   cur.warmup_slots = clampInt(b.warmup_slots, 0, 6, cur.warmup_slots);
   cur.working_sets = clampInt(b.working_sets, 1, 12, cur.working_sets);
 
-  await writeDoc(state);
+  await writeDoc(stateKey(user), state);
   return ok(null);
 }
 
-export async function deleteExercise(id: string): Promise<Result<null>> {
+export async function deleteExercise(user: string, id: string): Promise<Result<null>> {
   if (!slugOk(id)) return fail(400, "Bad id");
-  const state = await loadState();
+  const state = await loadState(user);
   const used = state.sessions.some((s) => s.items.some((i) => i.exercise_id === id));
   if (used) return fail(409, "Exercise has logged history; it cannot be deleted.");
 
@@ -287,7 +302,7 @@ export async function deleteExercise(id: string): Promise<Result<null>> {
     items: t.items.filter((i) => i.exercise_id !== id),
   }));
 
-  await writeDoc(state);
+  await writeDoc(stateKey(user), state);
   return ok(null);
 }
 
@@ -301,11 +316,11 @@ function readTemplateItems(raw: unknown): TemplateItem[] {
     .map((it) => ({ exercise_id: it.exercise_id, target_sets: clampInt(it.target_sets, 1, 12, 4) }));
 }
 
-export async function createTemplate(body: unknown): Promise<Result<{ id: string }>> {
+export async function createTemplate(user: string, body: unknown): Promise<Result<{ id: string }>> {
   const b = body as { name?: unknown; items?: unknown } | null;
   if (!b || typeof b.name !== "string" || !b.name.trim()) return fail(400, "Name required");
 
-  const state = await loadState();
+  const state = await loadState(user);
   const base = slugify(b.name, "template");
   const taken = new Set(state.templates.map((t) => t.id));
   let id = base;
@@ -317,31 +332,31 @@ export async function createTemplate(body: unknown): Promise<Result<{ id: string
     items: readTemplateItems(b.items),
   });
 
-  await writeDoc(state);
+  await writeDoc(stateKey(user), state);
   return ok({ id });
 }
 
-export async function updateTemplate(id: string, body: unknown): Promise<Result<null>> {
+export async function updateTemplate(user: string, id: string, body: unknown): Promise<Result<null>> {
   if (!slugOk(id)) return fail(400, "Bad id");
   const b = body as { name?: unknown; items?: unknown } | null;
   if (!b) return fail(400, "Bad payload");
 
-  const state = await loadState();
+  const state = await loadState(user);
   const cur = state.templates.find((t) => t.id === id);
   if (!cur) return fail(404, "Not found");
 
   if (typeof b.name === "string" && b.name.trim()) cur.name = b.name.trim().slice(0, 60);
   if (Array.isArray(b.items)) cur.items = readTemplateItems(b.items);
 
-  await writeDoc(state);
+  await writeDoc(stateKey(user), state);
   return ok(null);
 }
 
-export async function deleteTemplate(id: string): Promise<Result<null>> {
+export async function deleteTemplate(user: string, id: string): Promise<Result<null>> {
   if (!slugOk(id)) return fail(400, "Bad id");
-  const state = await loadState();
+  const state = await loadState(user);
   state.templates = state.templates.filter((t) => t.id !== id);
-  await writeDoc(state);
+  await writeDoc(stateKey(user), state);
   return ok(null);
 }
 
@@ -439,13 +454,13 @@ function readImportedSessions(raw: unknown) {
   return [...byDate.values()];
 }
 
-export async function importWorkbook(body: unknown, dryRun: boolean): Promise<Result<ImportSummary>> {
+export async function importWorkbook(user: string, body: unknown, dryRun: boolean): Promise<Result<ImportSummary>> {
   const payload = body as { exercises?: unknown; templates?: unknown; sessions?: unknown } | null;
   if (!payload || typeof payload !== "object") return fail(400, "Bad payload");
   if (!Array.isArray(payload.sessions)) return fail(400, "Nothing to import");
   if (payload.sessions.length > MAX_IMPORT_SESSIONS) return fail(400, "Too many sessions in one import");
 
-  const state = await loadState();
+  const state = await loadState(user);
   const stateSessions = state.sessions;
   const byId = new Map(state.exercises.map((e) => [e.id, e]));
   const byName = new Map(state.exercises.map((e) => [e.name.trim().toLowerCase(), e]));
@@ -534,7 +549,7 @@ export async function importWorkbook(body: unknown, dryRun: boolean): Promise<Re
     state.sessions = [...stateSessions.filter((s) => !replaced.has(s.date)), ...incomingSessions].sort(
       (a, b) => a.date.localeCompare(b.date),
     );
-    await writeDoc(state);
+    await writeDoc(stateKey(user), state);
   }
 
   return ok({

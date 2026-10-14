@@ -6,16 +6,15 @@
  * `MissingBlobsEnvironmentError`, so we fall back to a JSON file under
  * `.data/` — that keeps the API runnable and testable without credentials.
  *
- * The whole dataset is a single document: one user, ~10 sessions. Writes are
- * read-modify-write, so two simultaneous writers could clobber each other;
- * the SPA serialises its saves, which is enough here.
+ * Each account owns one document, addressed by its key (`state:paketic`), so
+ * signing in as someone else can never read or write your workouts. Writes are
+ * read-modify-write, so two simultaneous writers could clobber each other; the
+ * SPA serialises its saves, which is enough here.
  */
 
 import { getStore } from "@netlify/blobs";
 
 const STORE_NAME = "gym-tracker";
-const KEY = "state";
-const LOCAL_FILE = ".data/state.json";
 
 type Blobs = ReturnType<typeof getStore>;
 
@@ -37,27 +36,32 @@ function blobsStore(): Blobs | null {
   return blobs;
 }
 
-export async function readDoc<T>(): Promise<T | null> {
+/** One file per key, so the fallback keeps accounts apart too. */
+function localFile(key: string): string {
+  return `.data/${key.replace(/[^a-z0-9._-]/gi, "_")}.json`;
+}
+
+export async function readDoc<T>(key: string): Promise<T | null> {
   const store = blobsStore();
   if (store) {
-    const value = await store.get(KEY, { type: "json" });
+    const value = await store.get(key, { type: "json" });
     return (value as T | null) ?? null;
   }
   try {
     const { readFile } = await import("node:fs/promises");
-    return JSON.parse(await readFile(LOCAL_FILE, "utf8")) as T;
+    return JSON.parse(await readFile(localFile(key), "utf8")) as T;
   } catch {
     return null;
   }
 }
 
-export async function writeDoc<T>(value: T): Promise<void> {
+export async function writeDoc<T>(key: string, value: T): Promise<void> {
   const store = blobsStore();
   if (store) {
-    await store.setJSON(KEY, value);
+    await store.setJSON(key, value);
     return;
   }
   const { mkdir, writeFile } = await import("node:fs/promises");
   await mkdir(".data", { recursive: true });
-  await writeFile(LOCAL_FILE, JSON.stringify(value, null, 1));
+  await writeFile(localFile(key), JSON.stringify(value, null, 1));
 }

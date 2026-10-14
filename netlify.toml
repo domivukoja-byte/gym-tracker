@@ -6,10 +6,14 @@
 #
 # Required site environment variables (Site configuration -> Environment
 # variables), both marked as secret:
-#   APP_PASSPHRASE  the sign-in passphrase
+#   APP_USERS       the sign-in accounts, `username:password` pairs separated
+#                   by commas. The FIRST account is the owner, seeded with the
+#                   workbook history; accounts added later start empty.
 #   SESSION_SECRET  random string used to sign session cookies
-# Nothing is baked into the build — the SPA discovers the sign-in mode by
-# calling GET /api/auth.
+#
+# `.env` is read by the local dev server only (`npm run dev:netlify`) — Netlify
+# itself uses the site's environment variables, never the file. Nothing is baked
+# into the build; the SPA discovers the sign-in mode from GET /api/auth.
 
 [build]
   command = "npm run build"

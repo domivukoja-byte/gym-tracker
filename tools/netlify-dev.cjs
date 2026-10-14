@@ -2,11 +2,12 @@
  * Run the Netlify stack locally: `dist/` served statically with an SPA
  * fallback, and `/api/*` handled by the real bundled function.
  *
- * Storage uses the `.data/state.json` fallback (no Blobs credentials needed),
- * so this is a faithful preview of everything except Netlify Blobs itself.
+ * Credentials come from `.env` (`APP_USERS`, `SESSION_SECRET`); real
+ * environment variables win over the file. Storage uses the per-account
+ * `.data/state-<user>.json` fallback (no Blobs credentials needed), so this is
+ * a faithful preview of everything except Netlify Blobs itself.
  *
- *   APP_PASSPHRASE=... SESSION_SECRET=... npm run dev:netlify
- *   -> http://localhost:8899
+ *   npm run dev:netlify        -> http://localhost:8899
  *
  * Run `npm run build` first.
  */
@@ -22,6 +23,24 @@ const DIST = path.join(ROOT, "dist");
 const OUT = path.join(ROOT, ".tmp", "netlify-api.mjs");
 const PORT = Number(process.env.PORT) > 0 ? Number(process.env.PORT) : 8899;
 
+/**
+ * Read `.env` without depending on a Node version or a package: one `KEY=value`
+ * per line, surrounding quotes stripped, `#` lines ignored. Anything already in
+ * the real environment wins, so `APP_USERS=... npm run dev:netlify` overrides
+ * the file.
+ */
+function loadEnv(file) {
+  if (!fs.existsSync(file)) return;
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (!match) continue;
+    let value = match[2].trim();
+    if (value.length >= 2 && ((value[0] === '"' && value.endsWith('"')) || (value[0] === "'" && value.endsWith("'"))))
+      value = value.slice(1, -1);
+    if (process.env[match[1]] === undefined) process.env[match[1]] = value;
+  }
+}
+
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -35,15 +54,24 @@ const TYPES = {
 };
 
 async function main() {
+  loadEnv(path.join(ROOT, ".env"));
+
   if (!fs.existsSync(path.join(DIST, "index.html"))) {
     console.error("dist/index.html is missing — run `npm run build` first.");
     process.exit(1);
   }
-  if (!process.env.APP_PASSPHRASE || !process.env.SESSION_SECRET) {
-    console.error("Set APP_PASSPHRASE and SESSION_SECRET, e.g.");
-    console.error("  APP_PASSPHRASE=my-passphrase SESSION_SECRET=$(openssl rand -hex 32) npm run dev:netlify");
+  if (!process.env.APP_USERS || !process.env.SESSION_SECRET) {
+    console.error("No sign-in accounts configured. Copy .env.example to .env and fill it in, e.g.");
+    console.error("  APP_USERS=paketic:my-password");
+    console.error("  SESSION_SECRET=$(openssl rand -hex 32)");
     process.exit(1);
   }
+
+  const usernames = (process.env.APP_USERS || "")
+    .split(/[,;\n\r]+/)
+    .map((entry) => entry.split(":")[0].trim().toLowerCase())
+    .filter(Boolean);
+  console.log(`accounts: ${usernames.join(", ") || "(none parsed — check the APP_USERS format)"}`);
 
   await esbuild.build({
     entryPoints: [path.join(ROOT, "netlify", "functions", "api.ts")],

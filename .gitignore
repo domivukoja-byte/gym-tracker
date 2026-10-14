@@ -4,6 +4,11 @@ worker.js
 .dev.vars
 *.log
 
+# credentials — always local, never committed (.env.example is the template)
+.env
+.env.local
+.env.*.local
+
 # local tooling state
 .freebuff/
 .wrangler/

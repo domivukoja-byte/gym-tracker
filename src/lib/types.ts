@@ -57,11 +57,19 @@ export interface Session {
   items: SessionItem[];
 }
 
+/** The signed-in account, as the API reports it (login response and bootstrap). */
+export interface WhoAmI {
+  username: string;
+  /** The first account configured in `APP_USERS` — the one holding the workbook history. */
+  owner: boolean;
+}
+
 export interface Bootstrap {
   exercises: Exercise[];
   templates: Template[];
   sessions: Session[];
   onedrive: { connected: boolean };
+  user: WhoAmI;
 }
 
 /** What an import of a parsed workbook actually changed (POST /api/import). */

@@ -18,10 +18,17 @@ const esbuild = require("esbuild");
 
 const ROOT = path.resolve(__dirname, "..");
 const OUT = path.join(ROOT, ".tmp", "netlify-api.mjs");
-const DATA = path.join(ROOT, ".data", "state.json");
 const SEED = path.join(ROOT, "data", "seed.json");
 
-const PASSPHRASE = "correct horse battery staple";
+/** The file fallback keeps one document per account (see netlify/lib/store.ts). */
+const dataFile = (user) => path.join(ROOT, ".data", `state_${user}.json`);
+
+// Two accounts: the owner (first in APP_USERS, so it inherits the workbook
+// history) and a second one, used to prove accounts cannot see each other.
+const OWNER = "paketic";
+const OWNER_PASSWORD = "correct horse battery staple";
+const OTHER = "alex";
+const OTHER_PASSWORD = "another-long-secret";
 const SECRET = "test-session-secret";
 const BASE = "http://localhost:8888";
 
@@ -80,9 +87,10 @@ async function main() {
     outfile: OUT,
     logLevel: "warning",
   });
-  fs.rmSync(DATA, { force: true });
+  fs.rmSync(dataFile(OWNER), { force: true });
+  fs.rmSync(dataFile(OTHER), { force: true });
 
-  process.env.APP_PASSPHRASE = PASSPHRASE;
+  process.env.APP_USERS = `${OWNER}:${OWNER_PASSWORD},${OTHER}:${OTHER_PASSWORD}`;
   process.env.SESSION_SECRET = SECRET;
 
   const mod = await import(pathToFileURL(OUT).href);
@@ -95,8 +103,10 @@ async function main() {
   {
     const { res, body } = await jsonAfter(await call(req("GET", "/api/auth")));
     assert.equal(res.status, 200);
-    assert.equal(body.mode, "passphrase");
-    check("GET /api/auth reports passphrase sign-in");
+    assert.equal(body.mode, "accounts");
+    assert.equal(body.configured, true);
+    assert.equal(body.users, undefined, "the probe never lists the accounts");
+    check("GET /api/auth reports username + password sign-in, with accounts configured");
   }
 
   // 3. Signed out: every data route is 401.
@@ -126,33 +136,49 @@ async function main() {
     check("cross-origin and origin-less mutations are rejected with 403");
   }
 
-  // 5. Wrong passphrase, and the lockout after repeated failures.
+  // 5. Wrong credentials, unknown usernames, and the lockout after failures.
   {
     const { res, body } = await jsonAfter(
-      await call(req("POST", "/api/login", { body: { passphrase: "nope" } }), "10.0.0.9"),
+      await call(req("POST", "/api/login", { body: { username: OWNER, password: "nope" } }), "10.0.0.9"),
     );
     assert.equal(res.status, 401);
-    assert.match(body.error, /Incorrect passphrase/);
+    assert.match(body.error, /Incorrect username or password/);
     assert.equal(res.headers.get("set-cookie"), null, "no cookie on failure");
+
+    // The same answer for a name that does not exist, so sign-in cannot be used
+    // to discover which accounts are configured.
+    const ghost = await jsonAfter(
+      await call(req("POST", "/api/login", { body: { username: "nobody", password: "nope" } }), "10.0.0.9"),
+    );
+    assert.equal(ghost.res.status, 401);
+    assert.equal(ghost.body.error, body.error);
+
+    // Half a credential is a bad request, not a failed guess.
+    assert.equal((await call(req("POST", "/api/login", { body: { username: OWNER } }), "10.0.0.9")).status, 400);
 
     let locked = 0;
     for (let i = 0; i < 5; i++) {
-      const r = await call(req("POST", "/api/login", { body: { passphrase: "nope" } }), "10.0.0.9");
+      const r = await call(req("POST", "/api/login", { body: { username: OWNER, password: "nope" } }), "10.0.0.9");
       if (r.status === 429) locked += 1;
     }
     assert.ok(locked > 0, "repeated failures are throttled");
-    const good = await call(req("POST", "/api/login", { body: { passphrase: PASSPHRASE } }), "10.0.0.9");
-    assert.equal(good.status, 429, "throttle holds even for the right passphrase");
-    check("wrong passphrase is rejected and repeated failures are throttled");
+    const good = await call(req("POST", "/api/login", { body: { username: OWNER, password: OWNER_PASSWORD } }), "10.0.0.9");
+    assert.equal(good.status, 429, "throttle holds even for the right password");
+
+    // Throttling is per account, so guessing at one name cannot lock out the rest.
+    const other = await call(req("POST", "/api/login", { body: { username: OTHER, password: OTHER_PASSWORD } }), "10.0.0.9");
+    assert.equal(other.status, 200, "another account from the same IP still signs in");
+    check("wrong passwords and unknown usernames are refused alike, then throttled per account");
   }
 
   // 6. Sign in for real.
   {
     const { res, body } = await jsonAfter(
-      await call(req("POST", "/api/login", { body: { passphrase: PASSPHRASE } }), "10.0.0.1"),
+      await call(req("POST", "/api/login", { body: { username: OWNER, password: OWNER_PASSWORD } }), "10.0.0.1"),
     );
     assert.equal(res.status, 200);
     assert.equal(body.ok, true);
+    assert.deepEqual(body.user, { username: OWNER, owner: true }, "sign-in reports who you are");
     const setCookie = res.headers.get("set-cookie") ?? "";
     assert.match(setCookie, /^gt_session=/);
     assert.match(setCookie, /HttpOnly/);
@@ -161,7 +187,7 @@ async function main() {
     assert.match(setCookie, /Max-Age=\d+/);
     assert.ok(!/Secure/.test(setCookie), "no Secure flag over loopback http");
     cookie = setCookie.split(";")[0];
-    check("correct passphrase returns an HttpOnly session cookie");
+    check("correct credentials return an HttpOnly session cookie");
   }
 
   // 7. Bootstrap seeds the Excel history.
@@ -177,6 +203,7 @@ async function main() {
     assert.deepEqual(body.templates, seedFile.templates, "day plans match the seed file");
     assert.deepEqual(body.sessions, seedFile.sessions.map(wantSession), "sessions match the seed file");
     assert.deepEqual(body.onedrive, { connected: false });
+    assert.deepEqual(body.user, { username: OWNER, owner: true }, "bootstrap names the signed-in account");
     const bench = body.exercises.find((e) => e.id === "bench");
     assert.deepEqual(bench, {
       id: "bench",
@@ -194,6 +221,55 @@ async function main() {
     check(
       `first bootstrap seeds the extractor's own data exactly (${seedFile.exercises.length} exercises, ${seedFile.templates.length} plans, ${seededSessions} sessions)`,
     );
+  }
+
+  // 7b. A second account is separate: same catalogue and plans, no history of
+  // its own, and neither account can read or change the other's data.
+  {
+    const { res } = await jsonAfter(
+      await call(req("POST", "/api/login", { body: { username: OTHER, password: OTHER_PASSWORD } }), "10.0.0.2"),
+    );
+    assert.equal(res.status, 200);
+    const otherCookie = (res.headers.get("set-cookie") ?? "").split(";")[0];
+    assert.ok(otherCookie.startsWith("gt_session="), "the second account gets a session");
+    assert.notEqual(otherCookie, cookie, "and a different cookie from the owner's");
+
+    const asOther = (await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: otherCookie })))).body;
+    assert.deepEqual(asOther.user, { username: OTHER, owner: false });
+    assert.equal(asOther.sessions.length, 0, "the workbook history is not handed to a new account");
+    assert.deepEqual(asOther.exercises, seeded.exercises, "the exercise catalogue is shared");
+    assert.deepEqual(asOther.templates, seeded.templates, "the day plans are shared");
+
+    // What the second account logs stays there.
+    const draft = {
+      template_id: "push-day",
+      notes: "private note",
+      items: [{ exercise_id: "bench", sets: [{ warmup: false, reps: 8, weight: 60 }] }],
+    };
+    assert.equal((await call(req("PUT", "/api/sessions/2026-10-15", { body: draft, cookie: otherCookie }))).status, 200);
+    const otherRead = (await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: otherCookie })))).body;
+    assert.equal(otherRead.sessions.length, 1);
+    assert.equal(otherRead.sessions[0].notes, "private note");
+
+    const ownerRead = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
+    assert.equal(ownerRead.sessions.find((s) => s.date === "2026-10-15"), undefined, "the owner never sees it");
+    assert.equal(ownerRead.sessions.length, seededSessions, "and the owner's own history is untouched");
+    assert.equal(
+      JSON.stringify(ownerRead.sessions).includes("private note"),
+      false,
+      "nothing from the other account leaks into the owner's document",
+    );
+
+    // A new exercise belongs to the account that created it only.
+    const created = await jsonAfter(
+      await call(
+        req("POST", "/api/exercises", { body: { name: "Alex Machine", muscle_group: "PUSH" }, cookie: otherCookie }),
+      ),
+    );
+    assert.equal(created.res.status, 200);
+    const ownerAgain = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
+    assert.equal(ownerAgain.exercises.find((e) => e.id === "alex-machine"), undefined);
+    check(`accounts are isolated: ${OTHER} shares the catalogue and day plans but not the history`);
   }
 
   // 8. OneDrive reports itself as not enabled (parked, as the UI expects).
@@ -249,10 +325,10 @@ async function main() {
     check("deleting a workout removes it");
 
     // Empty payload also clears the day (same rule as the Worker).
-    await call(req("PUT", "/api/sessions/2026-10-14", { body: draft }));
-    await call(req("PUT", "/api/sessions/2026-10-14", { body: { items: [] } }));
+    await call(req("PUT", "/api/sessions/2026-10-16", { body: draft }));
+    await call(req("PUT", "/api/sessions/2026-10-16", { body: { items: [] } }));
     const empty = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
-    assert.equal(empty.sessions.find((s) => s.date === "2026-10-14"), undefined);
+    assert.equal(empty.sessions.find((s) => s.date === "2026-10-16"), undefined);
     check("an empty payload clears the day");
   }
 
@@ -473,36 +549,52 @@ async function main() {
     finalCounts = clamped;
   }
 
-  // 15. Session cookie integrity.
+  // 15. Session cookie integrity: `expiry.fingerprint.user.signature`.
   {
     const value = cookie.split("=")[1];
-    const exp = value.split(".")[0];
-    const forged = `gt_session=${exp}.${"0".repeat(value.split(".")[1].length)}`;
+    const [exp, fingerprint, owner, sig] = value.split(".");
+    assert.equal(value.split(".").length, 4, "expiry.fingerprint.user.signature");
+    assert.equal(decodeURIComponent(owner), OWNER);
+    assert.match(fingerprint, /^[0-9a-f]{16}$/);
+
+    const forged = `gt_session=${exp}.${fingerprint}.${owner}.${"0".repeat(sig.length)}`;
     assert.equal((await call(req("GET", "/api/bootstrap", { cookie: forged }))).status, 401, "bad signature");
 
-    const extended = `gt_session=${Number(exp) + 10 ** 12}.${value.split(".")[1]}`;
+    const extended = `gt_session=${Number(exp) + 10 ** 12}.${fingerprint}.${owner}.${sig}`;
     assert.equal((await call(req("GET", "/api/bootstrap", { cookie: extended }))).status, 401, "expiry is signed");
 
-    const expired = `gt_session=${Date.now() - 1000}.${value.split(".")[1]}`;
+    const expired = `gt_session=${Date.now() - 1000}.${fingerprint}.${owner}.${sig}`;
     assert.equal((await call(req("GET", "/api/bootstrap", { cookie: expired }))).status, 401, "expired");
 
+    // Renaming yourself to another account needs a new signature, so it fails.
+    const swapped = `gt_session=${exp}.${fingerprint}.${OTHER}.${sig}`;
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: swapped }))).status, 401, "identity is signed");
+
+    // A fingerprint that does not match the configured password is refused.
+    const wrongPassword = `gt_session=${exp}.${"f".repeat(16)}.${owner}.${sig}`;
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: wrongPassword }))).status, 401);
+
     assert.equal((await call(req("GET", "/api/bootstrap", { cookie: "gt_session=garbage" }))).status, 401);
-    check("forged, extended, expired and malformed cookies are all rejected");
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: "gt_session=a.b.c" }))).status, 401);
+    check("forged, extended, expired, renamed and malformed cookies are all rejected");
   }
 
   // 16. Missing configuration fails loudly but still exposes the sign-in UI.
   {
-    delete process.env.APP_PASSPHRASE;
+    delete process.env.APP_USERS;
     delete process.env.SESSION_SECRET;
     const auth = await jsonAfter(await call(req("GET", "/api/auth")));
     assert.equal(auth.res.status, 200);
-    const loginRes = await jsonAfter(await call(req("POST", "/api/login", { body: { passphrase: "x" } })));
+    assert.equal(auth.body.configured, false, "the probe reports the gap");
+    const loginRes = await jsonAfter(
+      await call(req("POST", "/api/login", { body: { username: OWNER, password: OWNER_PASSWORD } })),
+    );
     assert.equal(loginRes.res.status, 503);
-    assert.match(loginRes.body.error, /APP_PASSPHRASE/);
+    assert.match(loginRes.body.error, /APP_USERS/);
     assert.equal((await call(req("GET", "/api/bootstrap"))).status, 401, "no session can be valid");
-    process.env.APP_PASSPHRASE = PASSPHRASE;
+    process.env.APP_USERS = `${OWNER}:${OWNER_PASSWORD},${OTHER}:${OTHER_PASSWORD}`;
     process.env.SESSION_SECRET = SECRET;
-    check("missing secrets give a clear 503 on sign-in");
+    check("missing configuration gives a clear 503 on sign-in");
   }
 
   // 17. Sign out clears the cookie; data survives.
@@ -512,12 +604,48 @@ async function main() {
     assert.match(out.headers.get("set-cookie") ?? "", /Max-Age=0/);
     cookie = "";
     assert.equal((await call(req("GET", "/api/bootstrap"))).status, 401);
-    assert.ok(fs.existsSync(DATA), "state file persisted");
-    const persisted = JSON.parse(fs.readFileSync(DATA, "utf8"));
+    assert.ok(fs.existsSync(dataFile(OWNER)), "state file persisted");
+    const persisted = JSON.parse(fs.readFileSync(dataFile(OWNER), "utf8"));
     assert.equal(persisted.exercises.length, finalCounts.exercises.length);
     assert.equal(persisted.sessions.length, finalCounts.sessions.length);
     assert.equal(persisted.seeded, true);
-    check("sign-out clears the session and the data persists");
+    assert.ok(fs.existsSync(dataFile(OTHER)), "the other account persisted too");
+    check("sign-out clears the session and each account's data persists in its own document");
+  }
+
+  // 18. Changing a password in the environment retires that account's sessions.
+  {
+    const { res } = await jsonAfter(
+      await call(req("POST", "/api/login", { body: { username: OWNER, password: OWNER_PASSWORD } })),
+    );
+    assert.equal(res.status, 200);
+    const live = (res.headers.get("set-cookie") ?? "").split(";")[0];
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: live }))).status, 200);
+
+    // A session for the *other* account, to prove the change is not global.
+    const bystanderRes = await jsonAfter(
+      await call(req("POST", "/api/login", { body: { username: OTHER, password: OTHER_PASSWORD } })),
+    );
+    const bystander = (bystanderRes.res.headers.get("set-cookie") ?? "").split(";")[0];
+    assert.equal(bystanderRes.res.status, 200);
+
+    process.env.APP_USERS = `${OWNER}:${OWNER_PASSWORD}-rotated,${OTHER}:${OTHER_PASSWORD}`;
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: live }))).status, 401, "old cookie is dead");
+    assert.equal(
+      (await call(req("GET", "/api/bootstrap", { cookie: bystander }))).status,
+      200,
+      "the other account is unaffected",
+    );
+    const stale = await call(req("POST", "/api/login", { body: { username: OWNER, password: OWNER_PASSWORD } }));
+    assert.equal(stale.status, 401, "the old password no longer signs in");
+    const rotated = await jsonAfter(
+      await call(req("POST", "/api/login", { body: { username: OWNER, password: `${OWNER_PASSWORD}-rotated` } })),
+    );
+    assert.equal(rotated.res.status, 200, "the new password signs in");
+    assert.equal(rotated.body.user.username, OWNER);
+
+    process.env.APP_USERS = `${OWNER}:${OWNER_PASSWORD},${OTHER}:${OTHER_PASSWORD}`;
+    check("changing a password in the environment retires that account's sessions, and only its own");
   }
 
   console.log(`\n${passed} checks passed.`);

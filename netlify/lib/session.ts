@@ -1,48 +1,34 @@
 /**
- * Single-user passphrase sign-in.
+ * Signed session cookies.
  *
- * The model is deliberately small: one passphrase (a server-side secret)
- * exchanged for a signed, HttpOnly session cookie. A hosted identity provider
- * would add an external dependency and an origin-locked callback for an app
- * with exactly one user.
+ * The model is deliberately small: a username and password (checked against
+ * the accounts in the environment, see `accounts.ts`) are exchanged for a
+ * signed, HttpOnly cookie. A hosted identity provider would add an external
+ * dependency and an origin-locked callback for an app that signs in a handful
+ * of people.
  *
- * - The passphrase is never stored, only compared against `APP_PASSPHRASE`
- *   through a fixed-length digest in constant time.
- * - The cookie carries an expiry plus an HMAC-SHA256 signature keyed by
- *   `SESSION_SECRET`, so it cannot be forged or extended by the client.
- * - Wrong passphrases are throttled per client IP (in-memory, per instance —
- *   best effort on serverless, so the passphrase itself must be strong).
+ * - Passwords are never stored; they are compared through a fixed-length
+ *   digest in constant time.
+ * - The cookie is `expiry.fingerprint.user.signature`, where the signature is
+ *   HMAC-SHA256 over the first three parts, keyed by `SESSION_SECRET`. A client
+ *   can therefore neither forge a cookie nor extend one.
+ * - The fingerprint is a digest of the account's current password: change a
+ *   password in the environment and every session it issued stops verifying.
+ * - Failed sign-ins are throttled per client IP and username (in-memory, per
+ *   instance — best effort on serverless, so passwords must still be strong).
  */
+
+import { account, passwordFingerprint, usernameOk } from "./accounts";
+import { constantTimeEqual, hmacHex } from "./crypto";
 
 const COOKIE_NAME = "gt_session";
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_FAILURES = 5;
 const LOCKOUT_MS = 60_000;
 
-const encoder = new TextEncoder();
-
-async function sha256Hex(input: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(input));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function hmac(secret: string, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sig = await crypto.subtle.sign("HMAC", key, encoder.encode(data));
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function constantTimeEqual(a: string, b: string): boolean {
-  let diff = a.length ^ b.length;
-  const n = Math.max(a.length, b.length);
-  for (let i = 0; i < n; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  return diff === 0;
+export interface Session {
+  user: string;
+  fingerprint: string;
 }
 
 export function parseCookies(header: string | null): Record<string, string> {
@@ -57,26 +43,45 @@ export function parseCookies(header: string | null): Record<string, string> {
   return out;
 }
 
-/** Constant-time passphrase check against the configured secret. */
-export async function passphraseMatches(submitted: string, expected: string): Promise<boolean> {
-  const [a, b] = await Promise.all([sha256Hex(submitted), sha256Hex(expected)]);
-  return constantTimeEqual(a, b);
+export async function issueToken(secret: string, session: Session): Promise<string> {
+  const payload = [
+    String(Date.now() + TTL_MS),
+    session.fingerprint,
+    encodeURIComponent(session.user),
+  ].join(".");
+  return `${payload}.${await hmacHex(secret, payload)}`;
 }
 
-export async function issueToken(secret: string): Promise<string> {
-  const exp = String(Date.now() + TTL_MS);
-  return `${exp}.${await hmac(secret, exp)}`;
-}
-
-export async function verifyToken(secret: string, token: string | undefined): Promise<boolean> {
-  if (!token) return false;
-  const dot = token.indexOf(".");
-  if (dot <= 0) return false;
-  const exp = token.slice(0, dot);
-  const sig = token.slice(dot + 1);
+export async function verifyToken(secret: string, token: string | undefined): Promise<Session | null> {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 4) return null;
+  const [exp, fingerprint, rawUser, sig] = parts;
   const expMs = Number(exp);
-  if (!Number.isFinite(expMs) || expMs <= Date.now()) return false;
-  return constantTimeEqual(sig, await hmac(secret, exp));
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) return null;
+  if (!/^[0-9a-f]{16}$/.test(fingerprint)) return null;
+  if (!constantTimeEqual(sig, await hmacHex(secret, `${exp}.${fingerprint}.${rawUser}`))) return null;
+  let user: string;
+  try {
+    user = decodeURIComponent(rawUser);
+  } catch {
+    return null;
+  }
+  if (!usernameOk(user)) return null;
+  return { user, fingerprint };
+}
+
+/**
+ * The account a cookie belongs to, or null. A cookie outlives a password
+ * change only until it is presented, at which point the fingerprint no longer
+ * matches the configured password and the session is dropped.
+ */
+export async function sessionAccount(secret: string, token: string | undefined): Promise<Session | null> {
+  const session = await verifyToken(secret, token);
+  if (!session) return null;
+  const acct = account(session.user);
+  if (!acct) return null;
+  return (await passwordFingerprint(acct.password)) === session.fingerprint ? session : null;
 }
 
 /** Cookie value for a successful sign-in. `Secure` is dropped on loopback http. */
@@ -131,7 +136,7 @@ export function sameOrigin(request: Request): boolean {
   return false;
 }
 
-/* ---------------- login throttle ---------------- */
+/* ---------------- sign-in throttle ---------------- */
 
 const failures = new Map<string, { count: number; until: number }>();
 

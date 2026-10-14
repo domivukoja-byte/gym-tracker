@@ -11,20 +11,38 @@ import History, { SessionDetail } from "./pages/History";
 import Exercises from "./pages/Exercises";
 import Settings from "./pages/Settings";
 
+/** Last username used on this device, so returning here only asks for a password. */
+const LAST_USER = "gt_last_user";
+
+function lastUser(): string {
+  try {
+    return localStorage.getItem(LAST_USER) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 function SignIn() {
   const { reload } = useData();
-  const [passphrase, setPassphrase] = useState("");
+  const [username, setUsername] = useState(lastUser);
+  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const ready = username.trim().length > 0 && password.length > 0;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!passphrase || busy) return;
+    if (!ready || busy) return;
     setBusy(true);
     setError(null);
     try {
-      await api.login(passphrase);
-      setPassphrase("");
+      const who = await api.login(username.trim(), password);
+      try {
+        localStorage.setItem(LAST_USER, who.username);
+      } catch {
+        /* private mode — the app just asks for the name next time */
+      }
+      setPassword("");
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -45,19 +63,34 @@ function SignIn() {
         </p>
       </div>
       <form className="flex w-full max-w-xs flex-col gap-2" onSubmit={submit}>
-        <label className="text-left text-xs text-slate-500" htmlFor="passphrase">
-          Passphrase
+        <label className="text-left text-xs text-slate-500" htmlFor="username">
+          Username
         </label>
         <input
-          id="passphrase"
-          className="field w-full text-center"
+          id="username"
+          className="field w-full"
+          type="text"
+          autoComplete="username"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          autoFocus={!username}
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+        />
+        <label className="text-left text-xs text-slate-500" htmlFor="password">
+          Password
+        </label>
+        <input
+          id="password"
+          className="field w-full"
           type="password"
           autoComplete="current-password"
-          autoFocus
-          value={passphrase}
-          onChange={(e) => setPassphrase(e.target.value)}
+          autoFocus={username.length > 0}
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
         />
-        <button className="btn-primary px-5 py-3 text-base" type="submit" disabled={busy || !passphrase}>
+        <button className="btn-primary mt-1 px-5 py-3 text-base" type="submit" disabled={busy || !ready}>
           {busy ? "Signing in…" : "Sign in"}
         </button>
         {error && <p className="text-xs text-red-300">{error}</p>}

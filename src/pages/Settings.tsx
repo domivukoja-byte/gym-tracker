@@ -250,8 +250,12 @@ export default function Settings() {
 
       <section className="card p-4">
         <h2 className="text-sm font-semibold text-white">Account</h2>
-        <p className="mb-3 text-xs text-slate-500">Your workouts are stored in the cloud, scoped to your account.</p>
-        <button className="btn-danger" onClick={() => void signOut()}>
+        <p className="text-xs text-slate-500">
+          Signed in as <span className="font-medium text-slate-300">{data?.user?.username ?? "…"}</span>
+          {data?.user?.owner ? " · owner of this tracker" : ""}. Your workouts are stored in the cloud and are
+          private to this account — other accounts never see them.
+        </p>
+        <button className="btn-danger mt-3" onClick={() => void signOut()}>
           <LogOut className="h-4 w-4" /> Sign out
         </button>
       </section>

@@ -4,14 +4,35 @@ Cloud workout log for resistance training — replaces `Gym.xlsx`.
 
 - **Frontend**: React + TypeScript + Vite + Tailwind + Recharts (dashboard-first, phone-first)
 - **Backend**: one Netlify Function (`netlify/functions/api.ts`) serving `/api/*`
-- **Storage**: a single JSON document in Netlify Blobs — `.data/state.json` when running off Netlify
-- **Sign-in**: a single-user passphrase exchanged for a signed HttpOnly session cookie
-- **Data**: the workbook's 11 sessions, 23 exercises and 3 day-plan templates are seeded on
-  first sign-in (`data/seed.json`, regenerated with `npm run seed`)
+- **Storage**: one JSON document **per account** in Netlify Blobs — `.data/state-<user>.json` when running off Netlify
+- **Sign-in**: username + password accounts from the `APP_USERS` environment variable, exchanged for a signed HttpOnly session cookie
+- **Data**: the workbook's 12 sessions, 23 exercises and 3 day plans (`data/seed.json`, regenerated with `npm run seed`)
 - **Updates**: an edited `Gym.xlsx` can be imported straight from Settings — see below
 
 There is no third-party login provider and no other backend: the app owns its own auth,
 storage and API.
+
+## Accounts
+
+Every account lives in one environment variable — no database, no sign-up screen:
+
+```sh
+APP_USERS=paketic:my-password,alex:another-long-one
+```
+
+| | |
+| --- | --- |
+| **Format** | `username:password` pairs, separated by commas, semicolons or newlines |
+| **Usernames** | lowercase letters, digits, `.`, `_`, `-` (max 32 chars), matched case-insensitively |
+| **Passwords** | may contain `:` — not `,` or `;` (put that entry on its own line instead) |
+| **Owner** | the **first** account listed: it is seeded with the workbook history in `data/seed.json` |
+| **Other accounts** | get the same exercise catalogue and day plans, and start with no history |
+| **Changing a password** | retires the sessions that account had, and only those |
+| **Removing an account** | its sessions stop working; its stored workouts stay in Blobs |
+
+Each account reads and writes its own document (`state:paketic`), so no one can reach
+anyone else's workouts: the API takes the username from the **signed cookie**, never from
+the request.
 
 ## Deploying
 
@@ -22,8 +43,16 @@ Site configuration → Environment variables, both **secret**:
 
 | Variable | Meaning |
 | --- | --- |
-| `APP_PASSPHRASE` | the sign-in passphrase — choose a long one |
+| `APP_USERS` | the sign-in accounts, e.g. `paketic:a-long-password` — format above |
 | `SESSION_SECRET` | random string used to sign session cookies (`openssl rand -hex 32`) |
+
+`.env` is read by the local dev server only and is git-ignored — **Netlify uses the site's
+environment variables, not the file**. From the CLI:
+
+```sh
+netlify env:set APP_USERS 'paketic:a-long-password'
+netlify env:set SESSION_SECRET "$(openssl rand -hex 32)"
+```
 
 Until both are set, sign-in answers 503 explaining what is missing and the app stays signed
 out. Nothing secret is baked into the build, and no session cookie is ever readable by
@@ -61,22 +90,28 @@ npm run seed         # re-extract the seed from Gym.xlsx (Python + openpyxl)
 ### Local development
 
 ```sh
-npm run build                                          # build once
-APP_PASSPHRASE=dev SESSION_SECRET=dev npm run dev:netlify   # full stack on http://localhost:8899
+cp .env.example .env      # fill in APP_USERS (and a SESSION_SECRET)
+npm run build             # build once
+npm run dev:netlify       # full stack on http://localhost:8899
 ```
 
-`npm run dev:netlify` serves `dist/` and routes `/api/*` to the real function, using the
-`.data/state.json` fallback store, so local behaviour matches production apart from Blobs
-itself. For hot reload, run `npm run dev` alongside it — Vite proxies `/api` to 8899.
+`npm run dev:netlify` reads `.env` (real environment variables win over the file), serves
+`dist/` and routes `/api/*` to the real function, using the `.data/state-<user>.json`
+fallback store — so local behaviour matches production apart from Blobs itself. For hot
+reload, run `npm run dev` alongside it — Vite proxies `/api` to 8899.
 
 ## Layout
 
 - `src/` — SPA (pages: Dashboard, Log, History, Exercises, Settings)
 - `netlify/functions/api.ts` — the API: routing, auth and every endpoint
-- `netlify/lib/` — passphrase sessions, the store adapter and the data model
+- `netlify/lib/accounts.ts` — the `APP_USERS` account list and password checks
+- `netlify/lib/session.ts` — signed session cookies, CSRF and the sign-in throttle
+- `netlify/lib/state.ts` — the data model, one document per account
+- `netlify/lib/store.ts` — Blobs, with a per-account file fallback for local runs
 - `src/lib/workbook.ts` — reads a workbook grid into app data (pure; no spreadsheet library)
 - `src/components/WorkbookImport.tsx` — the Settings import card
 - `data/seed.json` — Excel history export
+- `.env.example` — template for local sign-in credentials
 - `tools/` — the local stack, the API test, the parity test and the Excel extractor
 - e1RM formulas live in `src/lib/fitness.ts`, transcribed exactly from the workbook's 1RM calc sheet.
 
@@ -85,9 +120,13 @@ when someone opens the import card.
 
 ## Security notes
 
-- Sessions are an expiry plus an HMAC-SHA256 signature keyed by `SESSION_SECRET`, so a cookie
-  cannot be forged or extended client-side.
-- Passphrases are compared through a fixed-length digest in constant time, and repeated
-  failures are throttled per IP (in-memory, so best effort on serverless — pick a long
-  passphrase).
+- A session cookie is `expiry.fingerprint.user.signature`, signed with HMAC-SHA256 keyed by
+  `SESSION_SECRET` — a cookie cannot be forged, extended, or renamed to another account.
+- The fingerprint is a digest of the account's current password, so changing a password in
+  `APP_USERS` immediately retires the sessions it issued.
+- Passwords are compared through a fixed-length digest in constant time, an unknown username
+  does the same work as a wrong password, and repeated failures are throttled per client IP
+  **and** per account (in-memory, so best effort on serverless — choose long passwords).
 - State-changing requests must be same-origin; every response is `private, no-store`.
+- Workouts are read and written under the signed-in username only, so one account can never
+  address another's data.

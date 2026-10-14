@@ -1,6 +1,6 @@
 /** Thin JSON API client. 401s bubble up as AuthError so the app can show sign-in. */
 
-import type { Bootstrap, Exercise, ImportSummary, OdStatus, Session, SyncResult } from "./types";
+import type { Bootstrap, Exercise, ImportSummary, OdStatus, Session, SyncResult, WhoAmI } from "./types";
 import type { WorkbookImport } from "./workbook";
 
 export class AuthError extends Error {
@@ -34,14 +34,20 @@ export type SessionDraft = Omit<Session, "date">;
 const MAX_IMPORT_BYTES = 4_000_000;
 
 export const api = {
-  /** Exchange the passphrase for a session cookie (surfaces the server's reason on failure). */
-  login: async (passphrase: string): Promise<void> => {
+  /**
+   * Exchange username + password for a session cookie. On success the server
+   * echoes the account, which is what the app displays as "signed in as …".
+   */
+  login: async (username: string, password: string): Promise<WhoAmI> => {
     const res = await fetch("/api/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ passphrase }),
+      body: JSON.stringify({ username, password }),
     });
-    if (res.ok) return;
+    if (res.ok) {
+      const j = (await res.json().catch(() => null)) as { user?: WhoAmI } | null;
+      return j?.user ?? { username, owner: false };
+    }
     let msg = "Sign in failed.";
     try {
       const j = (await res.json()) as { error?: string };

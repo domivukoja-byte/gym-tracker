@@ -4,9 +4,11 @@
  * Every route the SPA calls lives here; `config.path` matches `/api/*` ahead
  * of the SPA fallback in `netlify.toml`.
  *
- * - sign-in is a single-user passphrase (see `lib/session.ts`) rather than a
- *   hosted provider, so the app owns its own login;
- * - storage is one JSON document (see `lib/state.ts`) in Netlify Blobs;
+ * - sign-in is username + password against the accounts in `APP_USERS` (see
+ *   `lib/accounts.ts`) rather than a hosted provider, so the app owns its own
+ *   login and serves any number of users;
+ * - storage is one JSON document per account (see `lib/state.ts`) in Netlify
+ *   Blobs, so no one can reach another account's workouts;
  * - responses are private/no-store and mutations must be same-origin;
  * - `/api/import` merges a workbook the browser parsed locally (see
  *   `src/lib/workbook.ts`), so no file ever leaves the device;
@@ -28,17 +30,17 @@ import {
   updateTemplate,
   type Result,
 } from "../lib/state";
+import { account, accounts, ownerUsername, passwordFingerprint, passwordMatches } from "../lib/accounts";
 import {
   clearCookie,
   clearFailures,
   issueToken,
   noteFailure,
-  passphraseMatches,
   readSessionCookie,
   sameOrigin,
+  sessionAccount,
   sessionCookie,
   throttleState,
-  verifyToken,
 } from "../lib/session";
 
 export const config: Config = { path: "/api/*" };
@@ -66,35 +68,49 @@ async function body(request: Request): Promise<unknown> {
 }
 
 async function login(request: Request, context: Context | undefined): Promise<Response> {
-  const passphrase = process.env.APP_PASSPHRASE ?? "";
   const secret = process.env.SESSION_SECRET ?? "";
-  if (!passphrase || !secret)
+  if (accounts().length === 0 || !secret)
     return json(
       {
         error:
-          "Sign-in is not configured on this server yet: set APP_PASSPHRASE and SESSION_SECRET in the site's environment variables.",
+          "Sign-in is not configured on this server yet: set APP_USERS (for example `paketic:your-password`) and SESSION_SECRET in the site's environment variables.",
       },
       503,
     );
 
-  const key = (context as { ip?: string } | undefined)?.ip ?? "unknown";
+  const parsed = (await body(request)) as { username?: unknown; password?: unknown } | null;
+  const username = typeof parsed?.username === "string" ? parsed.username.trim().toLowerCase() : "";
+  const submitted = typeof parsed?.password === "string" ? parsed.password : "";
+  if (!username || !submitted) return json({ error: "Username and password required" }, 400);
+
+  // Throttled per client *and* per name, so hammering one account cannot lock
+  // everyone out — and naming someone else's account is not a shortcut in.
+  const ip = (context as { ip?: string } | undefined)?.ip ?? "unknown";
+  const key = `${ip}|${username}`;
   const { blocked, retryAfter } = throttleState(key);
   if (blocked)
     return json({ error: `Too many attempts. Try again in ${retryAfter}s.` }, 429, {
       "Retry-After": String(retryAfter),
     });
 
-  const parsed = (await body(request)) as { passphrase?: unknown } | null;
-  const submitted = typeof parsed?.passphrase === "string" ? parsed.passphrase : "";
-  if (!submitted) return json({ error: "Passphrase required" }, 400);
-
-  if (!(await passphraseMatches(submitted, passphrase))) {
+  const acct = account(username);
+  if (!(await passwordMatches(acct, submitted))) {
     noteFailure(key);
-    return json({ error: "Incorrect passphrase." }, 401);
+    // One message for an unknown name and a wrong password alike.
+    return json({ error: "Incorrect username or password." }, 401);
   }
 
   clearFailures(key);
-  return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(await issueToken(secret), request) });
+  const signedIn = acct as { username: string; password: string };
+  const token = await issueToken(secret, {
+    user: signedIn.username,
+    fingerprint: await passwordFingerprint(signedIn.password),
+  });
+  return json(
+    { ok: true, user: { username: signedIn.username, owner: signedIn.username === ownerUsername() } },
+    200,
+    { "Set-Cookie": sessionCookie(token, request) },
+  );
 }
 
 export default async function handler(request: Request, context: Context): Promise<Response> {
@@ -104,23 +120,27 @@ export default async function handler(request: Request, context: Context): Promi
   if (!sameOrigin(request)) return json({ error: "Forbidden origin" }, 403);
 
   // Public: a probe for checking a fresh deployment, plus sign in / sign out.
-  if (pathname === "/api/auth" && request.method === "GET") return json({ mode: "passphrase" });
+  if (pathname === "/api/auth" && request.method === "GET")
+    return json({ mode: "accounts", configured: accounts().length > 0 });
   if (pathname === "/api/login" && request.method === "POST") return login(request, context);
   if (pathname === "/api/logout" && request.method === "POST")
     return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
 
-  // Everything below needs a valid session.
+  // Everything below needs a valid session — which also names the one account
+  // whose document this request is allowed to touch.
   const secret = process.env.SESSION_SECRET ?? "";
-  if (!secret || !(await verifyToken(secret, readSessionCookie(request))))
-    return json({ error: "Sign in required" }, 401);
+  const signedIn = secret ? await sessionAccount(secret, readSessionCookie(request)) : null;
+  if (!signedIn) return json({ error: "Sign in required" }, 401);
+  const user = signedIn.user;
 
   if (pathname === "/api/bootstrap" && request.method === "GET") {
-    const state = await loadState();
+    const state = await loadState(user);
     return json({
       exercises: state.exercises,
       templates: state.templates,
       sessions: state.sessions,
       onedrive: { connected: false },
+      user: { username: user, owner: user === ownerUsername() },
     });
   }
 
@@ -155,7 +175,7 @@ export default async function handler(request: Request, context: Context): Promi
 
   if (pathname === "/api/import" && request.method === "POST") {
     const payload = (await body(request)) as { dryRun?: unknown } | null;
-    const r = await importWorkbook(payload, !!payload?.dryRun);
+    const r = await importWorkbook(user, payload, !!payload?.dryRun);
     // The summary is what the Settings preview renders, so return it whole.
     return result(r);
   }
@@ -165,34 +185,34 @@ export default async function handler(request: Request, context: Context): Promi
   const session = /^\/api\/sessions\/([^/]+)$/.exec(pathname);
   if (session) {
     const date = decodeURIComponent(session[1]);
-    if (request.method === "PUT") return result(await saveSession(date, await body(request)));
-    if (request.method === "DELETE") return result(await deleteSession(date));
+    if (request.method === "PUT") return result(await saveSession(user, date, await body(request)));
+    if (request.method === "DELETE") return result(await deleteSession(user, date));
     return json({ error: "Method not allowed" }, 405);
   }
 
   /* ---------------- exercises ---------------- */
 
   if (pathname === "/api/exercises" && request.method === "POST")
-    return result(await createExercise(await body(request)));
+    return result(await createExercise(user, await body(request)));
 
   const exercise = /^\/api\/exercises\/([^/]+)$/.exec(pathname);
   if (exercise) {
     const id = decodeURIComponent(exercise[1]);
-    if (request.method === "PATCH") return result(await updateExercise(id, await body(request)));
-    if (request.method === "DELETE") return result(await deleteExercise(id));
+    if (request.method === "PATCH") return result(await updateExercise(user, id, await body(request)));
+    if (request.method === "DELETE") return result(await deleteExercise(user, id));
     return json({ error: "Method not allowed" }, 405);
   }
 
   /* ---------------- templates ---------------- */
 
   if (pathname === "/api/templates" && request.method === "POST")
-    return result(await createTemplate(await body(request)));
+    return result(await createTemplate(user, await body(request)));
 
   const template = /^\/api\/templates\/([^/]+)$/.exec(pathname);
   if (template) {
     const id = decodeURIComponent(template[1]);
-    if (request.method === "PATCH") return result(await updateTemplate(id, await body(request)));
-    if (request.method === "DELETE") return result(await deleteTemplate(id));
+    if (request.method === "PATCH") return result(await updateTemplate(user, id, await body(request)));
+    if (request.method === "DELETE") return result(await deleteTemplate(user, id));
     return json({ error: "Method not allowed" }, 405);
   }
 
