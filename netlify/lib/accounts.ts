@@ -2,7 +2,7 @@
  * Accounts: username + password sign-in, configured entirely through the
  * environment so one deployment can hold any number of users.
  *
- *   APP_USERS=paketic:12345678,alex:a-longer-secret
+ *   APP_USERS=owner:a-long-password,alex:another-long-password
  *
  * - entries are separated by commas, semicolons or newlines, so the value can
  *   be written on one long line or spread over several;
