@@ -2,7 +2,7 @@
  * Signed session cookies.
  *
  * The model is deliberately small: a username and password (checked against
- * the accounts in the environment, see `accounts.ts`) are exchanged for a
+ * the accounts in the environment or database, see `accounts.ts`) are exchanged for a
  * signed, HttpOnly cookie. A hosted identity provider would add an external
  * dependency and an origin-locked callback for an app that signs in a handful
  * of people.
@@ -12,13 +12,14 @@
  * - The cookie is `expiry.fingerprint.user.signature`, where the signature is
  *   HMAC-SHA256 over the first three parts, keyed by `SESSION_SECRET`. A client
  *   can therefore neither forge a cookie nor extend one.
- * - The fingerprint is a digest of the account's current password: change a
- *   password in the environment and every session it issued stops verifying.
+ * - The fingerprint is a digest of the account's current credential: change a
+ *   password (in the app or the environment) and every session it issued stops
+ *   verifying.
  * - Failed sign-ins are throttled per client IP and username (in-memory, per
  *   instance — best effort on serverless, so passwords must still be strong).
  */
 
-import { account, passwordFingerprint, usernameOk } from "./accounts";
+import { findAccount, passwordFingerprint, usernameOk, type Account } from "./accounts";
 import { constantTimeEqual, hmacHex } from "./crypto";
 
 const COOKIE_NAME = "gt_session";
@@ -76,12 +77,15 @@ export async function verifyToken(secret: string, token: string | undefined): Pr
  * change only until it is presented, at which point the fingerprint no longer
  * matches the configured password and the session is dropped.
  */
-export async function sessionAccount(secret: string, token: string | undefined): Promise<Session | null> {
+export async function sessionAccount(
+  secret: string,
+  token: string | undefined,
+): Promise<(Session & { account: Account }) | null> {
   const session = await verifyToken(secret, token);
   if (!session) return null;
-  const acct = account(session.user);
+  const acct = await findAccount(session.user);
   if (!acct) return null;
-  return (await passwordFingerprint(acct.password)) === session.fingerprint ? session : null;
+  return (await passwordFingerprint(acct)) === session.fingerprint ? { ...session, account: acct } : null;
 }
 
 /** Cookie value for a successful sign-in. `Secure` is dropped on loopback http. */

@@ -65,3 +65,13 @@ export async function writeDoc<T>(key: string, value: T): Promise<void> {
   await mkdir(".data", { recursive: true });
   await writeFile(localFile(key), JSON.stringify(value, null, 1));
 }
+
+export async function deleteDoc(key: string): Promise<void> {
+  const store = blobsStore();
+  if (store) {
+    await store.delete(key);
+    return;
+  }
+  const { rm } = await import("node:fs/promises");
+  await rm(localFile(key), { force: true });
+}

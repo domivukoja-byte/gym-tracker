@@ -58,6 +58,21 @@ export interface Session {
 }
 
 /** The signed-in account, as the API reports it (login response and bootstrap). */
+export interface AuthInfo {
+  configured: boolean;
+  /** New accounts can be created from the sign-in screen. */
+  registration: boolean;
+}
+
+/** GET /api/account — what Settings may offer for the signed-in account. */
+export interface AccountInfo {
+  username: string;
+  owner: boolean;
+  canChangePassword: boolean;
+  /** False for accounts defined in the site's APP_USERS setting. */
+  canDelete: boolean;
+}
+
 export interface WhoAmI {
   username: string;
   /** The first account configured in `APP_USERS` — the one holding the workbook history. */

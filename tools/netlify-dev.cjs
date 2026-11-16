@@ -81,6 +81,7 @@ async function main() {
     target: "node22",
     outfile: OUT,
     logLevel: "warning",
+    banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
   });
   const { default: handler } = await import(pathToFileURL(OUT).href);
 
