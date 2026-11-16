@@ -86,12 +86,18 @@ async function main() {
     target: "node22",
     outfile: OUT,
     logLevel: "warning",
+    // Netlify's function bundler injects `require` into ESM output the same
+    // way, so CommonJS dependencies (the database driver) can load.
+    banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
   });
   fs.rmSync(dataFile(OWNER), { force: true });
   fs.rmSync(dataFile(OTHER), { force: true });
 
   process.env.APP_USERS = `${OWNER}:${OWNER_PASSWORD},${OTHER}:${OTHER_PASSWORD}`;
   process.env.SESSION_SECRET = SECRET;
+  // Hermetic: no Netlify Database here, so accounts come from APP_USERS only
+  // and sign-up / password changes report themselves unavailable.
+  delete process.env.NETLIFY_DB_URL;
 
   const mod = await import(pathToFileURL(OUT).href);
   handler = mod.default;
@@ -646,6 +652,65 @@ async function main() {
 
     process.env.APP_USERS = `${OWNER}:${OWNER_PASSWORD},${OTHER}:${OTHER_PASSWORD}`;
     check("changing a password in the environment retires that account's sessions, and only its own");
+  }
+
+  // 19. Without a database: sign-up is off, account settings say so clearly.
+  {
+    const auth = await jsonAfter(await call(req("GET", "/api/auth")));
+    assert.equal(auth.body.registration, false, "no sign-up without a database");
+    const reg = await call(req("POST", "/api/register", { body: { username: "newbie", password: "long-enough-pw" } }));
+    assert.equal(reg.status, 403);
+    assert.equal(reg.headers.get("set-cookie"), null);
+
+    const { res } = await jsonAfter(
+      await call(req("POST", "/api/login", { body: { username: OTHER, password: OTHER_PASSWORD } })),
+    );
+    const session = (res.headers.get("set-cookie") ?? "").split(";")[0];
+    const acct = await jsonAfter(await call(req("GET", "/api/account", { cookie: session })));
+    assert.equal(acct.res.status, 200);
+    assert.deepEqual(acct.body, { username: OTHER, owner: false, canChangePassword: false, canDelete: false });
+
+    const wrong = await call(
+      req("POST", "/api/account/password", {
+        cookie: session,
+        body: { currentPassword: "nope", newPassword: "a-brand-new-password" },
+      }),
+    );
+    assert.equal(wrong.status, 403, "the current password is checked first");
+    const noDb = await call(
+      req("POST", "/api/account/password", {
+        cookie: session,
+        body: { currentPassword: OTHER_PASSWORD, newPassword: "a-brand-new-password" },
+      }),
+    );
+    assert.equal(noDb.status, 503);
+    const del = await call(req("DELETE", "/api/account", { cookie: session, body: { password: OTHER_PASSWORD } }));
+    assert.equal(del.status, 503);
+    assert.ok(fs.existsSync(dataFile(OTHER)), "nothing deleted");
+    assert.equal((await call(req("POST", "/api/account/password", { cookie: "", body: {} }))).status, 401);
+    check("without a database, sign-up is off and password change / deletion answer 503 after checking the password");
+  }
+
+  // 20. Password hashing used for database accounts.
+  {
+    const cryptoOut = path.join(ROOT, ".tmp", "crypto.mjs");
+    await esbuild.build({
+      entryPoints: [path.join(ROOT, "netlify", "lib", "crypto.ts")],
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      outfile: cryptoOut,
+      logLevel: "warning",
+    });
+    const { hashPassword, verifyPassword } = await import(pathToFileURL(cryptoOut).href);
+    const a = await hashPassword("s3cret-password");
+    const b = await hashPassword("s3cret-password");
+    assert.match(a, /^pbkdf2\$\d+\$[0-9a-f]{32}\$[0-9a-f]{64}$/);
+    assert.notEqual(a, b, "salted");
+    assert.equal(await verifyPassword("s3cret-password", a), true);
+    assert.equal(await verifyPassword("s3cret-passwor", a), false);
+    assert.equal(await verifyPassword("anything", "garbage"), false);
+    check("database passwords are salted PBKDF2 hashes that verify only the right password");
   }
 
   console.log(`\n${passed} checks passed.`);

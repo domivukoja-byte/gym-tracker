@@ -40,3 +40,49 @@ export async function digestMatches(submitted: string, expected: string): Promis
   const [a, b] = await Promise.all([sha256Hex(submitted), sha256Hex(expected)]);
   return constantTimeEqual(a, b);
 }
+
+/* ---------------- password hashing (accounts stored in the database) ---------------- */
+
+const PBKDF2_ITERATIONS = 100_000;
+
+const toHex = (bytes: Uint8Array): string => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+function fromHex(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+async function pbkdf2Hex(password: string, salt: Uint8Array, iterations: number): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations },
+    key,
+    256,
+  );
+  return toHex(new Uint8Array(bits));
+}
+
+/** `pbkdf2$<iterations>$<salt hex>$<hash hex>`, with a fresh random salt every time. */
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${toHex(salt)}$${await pbkdf2Hex(password, salt, PBKDF2_ITERATIONS)}`;
+}
+
+/** Checks a password against a stored hash in constant time; a malformed hash never matches. */
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const [scheme, iter, salt, hash] = stored.split("$");
+  const iterations = Number(iter);
+  const wellFormed =
+    scheme === "pbkdf2" &&
+    Number.isInteger(iterations) &&
+    iterations > 0 &&
+    iterations <= 1_000_000 &&
+    /^[0-9a-f]{32}$/.test(salt ?? "");
+  const candidate = await pbkdf2Hex(
+    password,
+    wellFormed ? fromHex(salt) : new Uint8Array(16),
+    wellFormed ? iterations : PBKDF2_ITERATIONS,
+  );
+  return wellFormed && constantTimeEqual(candidate, hash ?? "");
+}

@@ -1,6 +1,6 @@
 /** Thin JSON API client. 401s bubble up as AuthError so the app can show sign-in. */
 
-import type { Bootstrap, Exercise, ImportSummary, OdStatus, Session, SyncResult, WhoAmI } from "./types";
+import type { AccountInfo, AuthInfo, Bootstrap, Exercise, ImportSummary, OdStatus, Session, SyncResult, WhoAmI } from "./types";
 import type { WorkbookImport } from "./workbook";
 
 export class AuthError extends Error {
@@ -57,6 +57,34 @@ export const api = {
     }
     throw new Error(msg);
   },
+
+  /** Public: whether sign-in is configured and whether new accounts may be created. */
+  authInfo: async (): Promise<AuthInfo> => {
+    const res = await fetch("/api/auth").catch(() => null);
+    const j = (await res?.json().catch(() => null)) as Partial<AuthInfo> | null;
+    return { configured: Boolean(j?.configured), registration: Boolean(j?.registration) };
+  },
+
+  /** Create an account; on success the server signs it in (sets the session cookie). */
+  register: async (username: string, password: string): Promise<WhoAmI> => {
+    const res = await fetch("/api/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const j = (await res.json().catch(() => null)) as { user?: WhoAmI; error?: string } | null;
+    if (res.ok) return j?.user ?? { username, owner: false };
+    throw new Error(j?.error ?? "Could not create the account.");
+  },
+
+  account: () => req<AccountInfo>("/api/account"),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    req<{ ok: true }>("/api/account/password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  deleteAccount: (password: string) =>
+    req<{ ok: true }>("/api/account", { method: "DELETE", body: JSON.stringify({ password }) }),
 
   logout: async (): Promise<void> => {
     await fetch("/api/logout", { method: "POST" }).catch(() => undefined);
