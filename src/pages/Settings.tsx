@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, LogOut, RefreshCw, Unlink } from "lucide-react";
+import { Download, RefreshCw, Unlink } from "lucide-react";
 import { api } from "../lib/api";
 import type { OdStatus, SyncResult } from "../lib/types";
 import { useData, useSessions } from "../state/store";
 import { defaultRestSeconds, setDefaultRestSeconds } from "../components/RestTimer";
 import WorkbookImport from "../components/WorkbookImport";
+import AccountSettings from "../components/AccountSettings";
 
 const REST_CHOICES = [60, 90, 120, 180, 240];
 
@@ -47,11 +48,6 @@ export default function Settings() {
   const [share, setShare] = useState(DEFAULT_SHARE);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg | null>(null);
-  /** Clears the session cookie, then reloads so the app lands on the sign-in screen. */
-  async function signOut() {
-    await api.logout();
-    window.location.href = "/";
-  }
 
   useEffect(() => {
     api
@@ -248,17 +244,7 @@ export default function Settings() {
         )}
       </section>
 
-      <section className="card p-4">
-        <h2 className="text-sm font-semibold text-white">Account</h2>
-        <p className="text-xs text-slate-500">
-          Signed in as <span className="font-medium text-slate-300">{data?.user?.username ?? "…"}</span>
-          {data?.user?.owner ? " · owner of this tracker" : ""}. Your workouts are stored in the cloud and are
-          private to this account — other accounts never see them.
-        </p>
-        <button className="btn-danger mt-3" onClick={() => void signOut()}>
-          <LogOut className="h-4 w-4" /> Sign out
-        </button>
-      </section>
+      <AccountSettings />
 
       <p className="text-center text-[11px] text-slate-700">
         Gym Tracker · weights in kg · e1RM formulas preserved from your original spreadsheet
