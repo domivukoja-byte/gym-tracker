@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Route, Routes } from "react-router-dom";
 import { Dumbbell } from "lucide-react";
 import { api } from "./lib/api";
@@ -22,27 +22,75 @@ function lastUser(): string {
   }
 }
 
+/** Mirrors the server's rules (netlify/lib/accounts.ts) so mistakes are caught before a round trip. */
+const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const MIN_PASSWORD = 8;
+const MAX_PASSWORD = 200;
+
 function SignIn() {
   const { reload } = useData();
+  const [mode, setMode] = useState<"signin" | "register">("signin");
+  const [canRegister, setCanRegister] = useState(false);
   const [username, setUsername] = useState(lastUser);
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ready = username.trim().length > 0 && password.length > 0;
+  const registering = mode === "register";
+  const ready =
+    username.trim().length > 0 && password.length > 0 && (!registering || confirm.length > 0);
+
+  // Only offer sign-up when the server says it is available (database present, not switched off).
+  useEffect(() => {
+    let live = true;
+    void api.authInfo().then((info) => {
+      if (live) setCanRegister(info.registration);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  function switchMode(next: "signin" | "register") {
+    setMode(next);
+    setUsername(next === "register" ? "" : lastUser());
+    setPassword("");
+    setConfirm("");
+    setError(null);
+  }
+
+  /** Client-side check for sign-up; sign-in is left to the server. */
+  function signUpProblem(name: string): string | null {
+    if (!USERNAME_RE.test(name))
+      return "Usernames are 1–32 characters: lowercase letters, digits, dot, underscore or hyphen, starting with a letter or digit.";
+    if (password.length < MIN_PASSWORD) return `Password must be at least ${MIN_PASSWORD} characters.`;
+    if (password.length > MAX_PASSWORD) return `Password must be at most ${MAX_PASSWORD} characters.`;
+    if (password !== confirm) return "The two passwords don't match.";
+    return null;
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!ready || busy) return;
+    const name = username.trim().toLowerCase();
+    if (registering) {
+      const bad = signUpProblem(name);
+      if (bad) {
+        setError(bad);
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     try {
-      const who = await api.login(username.trim(), password);
+      const who = registering ? await api.register(name, password) : await api.login(username.trim(), password);
       try {
         localStorage.setItem(LAST_USER, who.username);
       } catch {
         /* private mode — the app just asks for the name next time */
       }
       setPassword("");
+      setConfirm("");
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -59,7 +107,9 @@ function SignIn() {
       <div>
         <h1 className="text-2xl font-bold text-white">Gym Tracker</h1>
         <p className="mt-1 max-w-sm text-sm text-slate-400">
-          Your workouts, sets and 1RM progress — synced to the cloud.
+          {registering
+            ? "Create an account — your workouts stay private to it."
+            : "Your workouts, sets and 1RM progress — synced to the cloud."}
         </p>
       </div>
       <form className="flex w-full max-w-xs flex-col gap-2" onSubmit={submit}>
@@ -85,16 +135,47 @@ function SignIn() {
           id="password"
           className="field w-full"
           type="password"
-          autoComplete="current-password"
+          autoComplete={registering ? "new-password" : "current-password"}
           autoFocus={username.length > 0}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
+        {registering && (
+          <>
+            <label className="text-left text-xs text-slate-500" htmlFor="confirm">
+              Repeat password
+            </label>
+            <input
+              id="confirm"
+              className="field w-full"
+              type="password"
+              autoComplete="new-password"
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+            />
+            <p className="text-left text-[11px] text-slate-600">
+              Username: lowercase letters, digits, “.”, “_” or “-” (max 32). Password: at least {MIN_PASSWORD}{" "}
+              characters.
+            </p>
+          </>
+        )}
         <button className="btn-primary mt-1 px-5 py-3 text-base" type="submit" disabled={busy || !ready}>
-          {busy ? "Signing in…" : "Sign in"}
+          {registering ? (busy ? "Creating account…" : "Create account") : busy ? "Signing in…" : "Sign in"}
         </button>
         {error && <p className="text-xs text-red-300">{error}</p>}
       </form>
+      {(canRegister || registering) && (
+        <p className="text-sm text-slate-500">
+          {registering ? "Already have an account?" : "New here?"}{" "}
+          <button
+            type="button"
+            className="font-medium text-emerald-400 hover:text-emerald-300"
+            onClick={() => switchMode(registering ? "signin" : "register")}
+          >
+            {registering ? "Sign in" : "Create an account"}
+          </button>
+        </p>
+      )}
     </div>
   );
 }
