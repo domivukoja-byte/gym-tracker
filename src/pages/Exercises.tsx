@@ -30,7 +30,7 @@ export default function Exercises() {
       <header className="flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-white">Exercises & templates</h1>
-          <p className="text-sm text-slate-500">Your day plans and exercise library.</p>
+          <p className="text-sm text-stone-500">Your day plans and exercise library.</p>
         </div>
         <button className="btn-primary" onClick={() => setEditEx("new")}>
           <Plus className="h-4 w-4" /> New exercise
@@ -44,28 +44,21 @@ export default function Exercises() {
       {/* Templates */}
       <section className="space-y-2">
         <div className="flex items-center justify-between">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Day plans</h2>
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">Day plans</h2>
           <button className="btn-ghost !py-1.5 text-xs" onClick={() => setEditTpl("new")}>
             <Plus className="h-3.5 w-3.5" /> New template
           </button>
         </div>
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {templates.map((t) => (
-            <div key={t.id} className="card flex items-start justify-between gap-2 p-3">
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-white">{t.name}</div>
-                <div className="mt-0.5 truncate text-[11px] text-slate-500">
-                  {t.items
-                    .map((i) => exercises.find((e) => e.id === i.exercise_id)?.name ?? i.exercise_id)
-                    .join(", ") || "empty"}
-                </div>
-              </div>
+            <div key={t.id} className="card flex items-center justify-between gap-2 p-3">
+              <div className="min-w-0 truncate text-sm font-semibold text-white">{t.name}</div>
               <div className="flex shrink-0 gap-1">
-                <button className="rounded-lg p-1.5 text-slate-500 hover:bg-white/10" onClick={() => setEditTpl(t)} aria-label="Edit template">
+                <button className="rounded-lg p-1.5 text-stone-500 hover:bg-white/10" onClick={() => setEditTpl(t)} aria-label="Edit template">
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
                 <button
-                  className="rounded-lg p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-400"
+                  className="rounded-lg p-1.5 text-stone-500 hover:bg-red-500/10 hover:text-red-400"
                   onClick={() => void deleteTemplate(t.id)}
                   aria-label="Delete template"
                 >
@@ -74,7 +67,7 @@ export default function Exercises() {
               </div>
             </div>
           ))}
-          {!templates.length && <div className="text-sm text-slate-600">No templates yet.</div>}
+          {!templates.length && <div className="text-sm text-stone-600">No templates yet.</div>}
         </div>
       </section>
 
@@ -84,22 +77,22 @@ export default function Exercises() {
         if (!list.length) return null;
         return (
           <section key={g} className="space-y-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">{g}</h2>
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">{g}</h2>
             <div className="card divide-y divide-line/60">
               {list.map((e) => (
                 <div key={e.id} className="flex items-center gap-3 px-4 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-slate-200">{e.name}</div>
-                    <div className="text-[11px] text-slate-600">
+                    <div className="truncate text-sm font-medium text-stone-200">{e.name}</div>
+                    <div className="text-[11px] text-stone-600">
                       {e.warmup_slots} warm-up · {e.working_sets} sets · {FORMULA_LABELS[e.formula]}
                     </div>
                   </div>
-                  <span className={`chip hidden sm:inline-flex ${GROUP_COLORS[e.group]}`}>{e.group}</span>
-                  <button className="rounded-lg p-1.5 text-slate-500 hover:bg-white/10" onClick={() => setEditEx(e)} aria-label="Edit">
+                  <span className={`chip hidden w-14 justify-center sm:inline-flex ${GROUP_COLORS[e.group]}`}>{e.group}</span>
+                  <button className="rounded-lg p-1.5 text-stone-500 hover:bg-white/10" onClick={() => setEditEx(e)} aria-label="Edit">
                     <Pencil className="h-4 w-4" />
                   </button>
                   <button
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-400"
+                    className="rounded-lg p-1.5 text-stone-500 hover:bg-red-500/10 hover:text-red-400"
                     onClick={() => void removeExercise(e.id)}
                     aria-label="Delete"
                   >
@@ -148,7 +141,7 @@ function Modal({ title, children, onClose }: { title: string; children: React.Re
       >
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-sm font-semibold text-white">{title}</h3>
-          <button className="rounded-lg p-1.5 text-slate-500 hover:bg-white/10" onClick={onClose} aria-label="Close">
+          <button className="rounded-lg p-1.5 text-stone-500 hover:bg-white/10" onClick={onClose} aria-label="Close">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -186,16 +179,16 @@ function ExerciseModal({
     <Modal title={exercise ? "Edit exercise" : "New exercise"} onClose={onClose}>
       <div className="space-y-3">
         <label className="block">
-          <span className="mb-1 block text-xs text-slate-500">Name</span>
+          <span className="mb-1 block text-xs text-stone-500">Name</span>
           <input className="field w-full" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Bench press" />
         </label>
         <div>
-          <span className="mb-1 block text-xs text-slate-500">Day type</span>
+          <span className="mb-1 block text-xs text-stone-500">Day type</span>
           <div className="flex gap-2">
             {GROUPS.map((g) => (
               <button
                 key={g}
-                className={`chip flex-1 justify-center py-2 ${group === g ? GROUP_COLORS[g] : "border-line text-slate-500"}`}
+                className={`chip flex-1 justify-center py-2 ${group === g ? GROUP_COLORS[g] : "border-line text-stone-500"}`}
                 onClick={() => setGroup(g)}
               >
                 {g}
@@ -204,7 +197,7 @@ function ExerciseModal({
           </div>
         </div>
         <label className="block">
-          <span className="mb-1 block text-xs text-slate-500">1RM formula</span>
+          <span className="mb-1 block text-xs text-stone-500">1RM formula</span>
           <select className="field w-full" value={formula} onChange={(e) => setFormula(e.target.value as FormulaKey)}>
             {FORMULAS.map((f) => (
               <option key={f} value={f}>
@@ -215,7 +208,7 @@ function ExerciseModal({
         </label>
         <div className="grid grid-cols-2 gap-3">
           <label className="block">
-            <span className="mb-1 block text-xs text-slate-500">Warm-up slots</span>
+            <span className="mb-1 block text-xs text-stone-500">Warm-up slots</span>
             <input
               className="field w-full"
               inputMode="numeric"
@@ -224,7 +217,7 @@ function ExerciseModal({
             />
           </label>
           <label className="block">
-            <span className="mb-1 block text-xs text-slate-500">Working sets</span>
+            <span className="mb-1 block text-xs text-stone-500">Working sets</span>
             <input className="field w-full" inputMode="numeric" value={sets} onChange={(e) => setSets(num(e.target.value, 1, 12))} />
           </label>
         </div>
@@ -266,7 +259,7 @@ function TemplateModal({
     <Modal title={template ? "Edit template" : "New template"} onClose={onClose}>
       <div className="space-y-3">
         <label className="block">
-          <span className="mb-1 block text-xs text-slate-500">Name</span>
+          <span className="mb-1 block text-xs text-stone-500">Name</span>
           <input className="field w-full" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Push day" />
         </label>
 
@@ -275,8 +268,8 @@ function TemplateModal({
             const ex = exercises.find((e) => e.id === it.exercise_id);
             return (
               <div key={it.exercise_id} className="flex items-center gap-2 rounded-lg border border-line bg-black/20 px-3 py-2">
-                <span className="w-5 text-[11px] text-slate-600">{idx + 1}</span>
-                <span className="min-w-0 flex-1 truncate text-sm text-slate-200">{ex?.name ?? it.exercise_id}</span>
+                <span className="w-5 text-[11px] text-stone-600">{idx + 1}</span>
+                <span className="min-w-0 flex-1 truncate text-sm text-stone-200">{ex?.name ?? it.exercise_id}</span>
                 <input
                   className="field !w-14 !px-1.5 !py-1 text-center"
                   inputMode="numeric"
@@ -291,7 +284,7 @@ function TemplateModal({
                   aria-label="Target sets"
                 />
                 <button
-                  className="rounded p-1 text-slate-600 hover:text-red-400"
+                  className="rounded p-1 text-stone-600 hover:text-red-400"
                   onClick={() => setItems((cur) => cur.filter((_, i) => i !== idx))}
                   aria-label="Remove"
                 >
@@ -300,7 +293,7 @@ function TemplateModal({
               </div>
             );
           })}
-          {!items.length && <div className="text-xs text-slate-600">No exercises in this plan yet.</div>}
+          {!items.length && <div className="text-xs text-stone-600">No exercises in this plan yet.</div>}
         </div>
 
         <div className="flex gap-2">

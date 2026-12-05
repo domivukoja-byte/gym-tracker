@@ -6,7 +6,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
-    "test": "node tools/test-netlify-api.cjs && node tools/test-workbook-import.cjs",
+    "test": "node tools/test-netlify-api.cjs && node tools/test-workbook-import.cjs && node tools/test-logging.cjs",
     "dev:netlify": "node tools/netlify-dev.cjs",
     "seed": "python tools/extract_gym.py"
   },

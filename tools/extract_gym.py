@@ -155,7 +155,7 @@ def main():
         for e in exercises
         if e["group"] == "LEGS"
     ]
-    templates.append({"id": "legs-day", "name": "Legs", "items": leg_items})
+    templates.append({"id": "legs-day", "name": "Legs day", "items": leg_items})
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"exercises": exercises, "templates": templates, "sessions": sessions}, indent=1))

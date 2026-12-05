@@ -1,0 +1,134 @@
+/**
+ * Logic behind the workout-logging page that is easy to get subtly wrong:
+ *  - which of last time's values a row should show (matched by kind, not position);
+ *  - when this device's cached draft may be used instead of the server's session.
+ *
+ *   node tools/test-logging.cjs
+ */
+
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const esbuild = require("esbuild");
+
+const ROOT = path.resolve(__dirname, "..");
+let passed = 0;
+const check = (name) => {
+  passed += 1;
+  console.log(`  ok  ${name}`);
+};
+
+async function load(file, out) {
+  const outfile = path.join(ROOT, ".tmp", out);
+  await esbuild.build({ entryPoints: [path.join(ROOT, "src", "lib", file)], bundle: true, format: "esm", platform: "node", outfile, logLevel: "warning" });
+  return import(pathToFileURL(outfile).href);
+}
+
+const W = (weight, reps) => ({ warmup: false, reps, weight });
+const U = (weight, reps) => ({ warmup: true, reps, weight });
+const E = (warmup = false) => ({ warmup, reps: null, weight: null });
+
+async function main() {
+  const { addDays, currentStreak, ghostFor, groupSplit, isoOf, todayISO, trainingCalendar } = await load("fitness.ts", "fitness-test.mjs");
+  const { filledKey, pickDraft } = await load("draftCache.ts", "draft-test.mjs");
+
+  // ---- ghostFor: last time had 1 warm-up and 3 working sets; today has 2 warm-up rows and 4 working rows
+  const last = [U(40, 10), W(100, 5), W(105, 5), W(110, 4)];
+  const rows = [E(true), E(true), E(), E(), E(), E()];
+  const got = rows.map((_, j) => ghostFor(last, rows, j));
+  assert.deepEqual(got[0], U(40, 10), "first warm-up row <- last warm-up");
+  assert.equal(got[1], undefined, "an extra warm-up row has nothing to copy, and never borrows a working set");
+  assert.deepEqual(got[2], W(100, 5));
+  assert.deepEqual(got[3], W(105, 5));
+  assert.deepEqual(got[4], W(110, 4));
+  assert.deepEqual(got[5], W(110, 4), "extra working rows reuse the last working set");
+  check("one-tap values match warm-ups to warm-ups and working sets to working sets");
+
+  assert.equal(ghostFor(undefined, rows, 0), undefined);
+  assert.equal(ghostFor([W(100, 5)], [E(true)], 0), undefined, "no warm-up last time: nothing for a warm-up row");
+  assert.deepEqual(ghostFor([U(40, 10)], [E(true), E()], 1), undefined, "only warm-ups last time: nothing for a working row");
+  assert.deepEqual(ghostFor([{ warmup: false, reps: null, weight: null }, W(90, 6)], [E()], 0), W(90, 6), "empty rows last time are ignored");
+  assert.equal(ghostFor(last, rows, 99), undefined, "a row that doesn't exist");
+  check("ghost values: missing, empty and out-of-range cases");
+
+  // ---- filledKey: only what the server would hold
+  const a = { items: [{ exercise_id: "squat", sets: [U(40, 10), W(100, 5), E()] }, { exercise_id: "bench", sets: [E(), E()] }] };
+  const b = { items: [{ exercise_id: "squat", sets: [U(40, 10), W(100, 5)] }] };
+  assert.equal(filledKey(a), filledKey(b), "empty rows and unstarted exercises don't count");
+  assert.equal(filledKey(null), "[]");
+  assert.equal(filledKey({ items: [] }), "[]");
+  assert.notEqual(filledKey(b), filledKey({ items: [{ exercise_id: "squat", sets: [U(40, 10), W(100, 6)] }] }), "a changed value counts");
+  assert.notEqual(filledKey(b), filledKey({ items: [{ exercise_id: "squat", sets: [W(40, 10), W(100, 5)] }] }), "warm-up vs working counts");
+  check("the draft fingerprint ignores empty rows and exercises but sees every real change");
+
+  // ---- pickDraft
+  const draft = (items) => ({ draft: { template_id: null, notes: null, items }, synced: null });
+  const planned = [{ exercise_id: "squat", sets: [E(true), E()] }, { exercise_id: "bench", sets: [E()] }];
+  const logged = (n) => [{ exercise_id: "squat", sets: [W(100, 5), ...Array(n - 1).fill(W(100, 5))] }, { exercise_id: "bench", sets: [E()] }];
+
+  assert.deepEqual(pickDraft(null, "[]"), { use: false, unsent: false }, "no cached draft");
+  assert.deepEqual(pickDraft(draft(planned), "[]"), { use: true, unsent: false }, "planned exercises, nothing logged: kept");
+  const inSync = { ...draft(logged(2)), synced: filledKey({ items: logged(2) }) };
+  assert.deepEqual(pickDraft(inSync, filledKey({ items: logged(2) })), { use: true, unsent: false }, "in sync with the server: kept");
+  const ahead = { ...draft(logged(3)), synced: filledKey({ items: logged(2) }) };
+  assert.deepEqual(pickDraft(ahead, filledKey({ items: logged(2) })), { use: true, unsent: true }, "server still has the old version: unsent edits are kept and sent");
+  assert.deepEqual(pickDraft(ahead, filledKey({ items: logged(5) })), { use: false, unsent: false }, "server changed elsewhere: the server wins");
+  assert.deepEqual(pickDraft(inSync, "[]"), { use: false, unsent: false }, "session deleted on the server: not brought back");
+  assert.deepEqual(pickDraft({ ...draft(logged(1)), synced: "[]" }, "[]"), { use: true, unsent: true }, "never reached the server (offline): kept and sent");
+  check("a cached draft is used only when consistent with the server — never resurrecting deletions or overwriting newer data");
+
+
+  // ---- dates must not shift in any timezone (UTC+1/+2 used to move every date back a day)
+  const sess = (date, weight = 100, reps = 10) => ({ date, items: [{ exercise_id: "squat", sets: [{ warmup: false, reps, weight }] }] });
+  for (const tz of ["Europe/Zagreb", "UTC", "America/Los_Angeles", "Pacific/Auckland", "Asia/Kolkata", "Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+    process.env.TZ = tz;
+    const at = `[${tz}]`;
+    assert.equal(isoOf(new Date(2026, 11, 4)), "2026-12-04", `${at} a local date keeps its own day`);
+    assert.equal(isoOf(new Date(2026, 11, 4, 23, 59, 59)), "2026-12-04", at);
+    assert.equal(addDays("2026-12-04", 1), "2026-12-05", `${at} next day`);
+    assert.equal(addDays("2026-12-04", -1), "2026-12-03", `${at} previous day`);
+    assert.equal(addDays("2026-03-01", -1), "2026-02-28", `${at} month boundary`);
+    assert.equal(addDays("2026-12-31", 1), "2027-01-01", `${at} year boundary`);
+    assert.equal(addDays("2026-03-28", 1), "2026-03-29", `${at} across the spring clock change`);
+    assert.equal(addDays("2026-03-29", 1), "2026-03-30", at);
+    assert.equal(addDays("2026-10-24", 1), "2026-10-25", `${at} across the autumn clock change`);
+    assert.equal(addDays("2026-10-25", 1), "2026-10-26", at);
+    assert.equal(addDays(addDays("2026-12-04", 100), -100), "2026-12-04", at);
+    assert.match(todayISO(), /^\d{4}-\d{2}-\d{2}$/);
+
+    // calendar: columns are weeks, rows Monday..Sunday, the last week is the current one
+    const cal = trainingCalendar([sess("2026-12-01")], "2026-12-04"); // Tuesday's session; today is a Friday
+    assert.equal(cal.length, 12, at);
+    cal.forEach((week, w) =>
+      week.forEach((cell, d) => {
+        if (cell) assert.equal(new Date(cell.date + "T12:00:00").getDay(), (d + 1) % 7, `${at} row ${d} of week ${w} is a ${["Mon","Tue","Wed","Thu","Fri","Sat","Sun"][d]}`);
+      }),
+    );
+    assert.equal(cal[0][0].date, "2026-09-14", `${at} the first column starts on a Monday, 11 weeks earlier`);
+    assert.equal(cal[11][0].date, "2026-11-30", `${at} the current week starts on Monday`);
+    assert.equal(cal[11][4].date, "2026-12-04", `${at} today is in the Friday row`);
+    assert.equal(cal[11][5], null, `${at} no future days`);
+    assert.equal(cal[11][1].volume, 1000, `${at} Tuesday's session sits in the Tuesday row`);
+    assert.equal(cal[11][0].volume + cal[11][2].volume, 0, `${at} the days around it are rest days`);
+    assert.equal(trainingCalendar([], "2026-12-06")[11][6].date, "2026-12-06", `${at} on a Sunday the week still ends with today`);
+    assert.equal(trainingCalendar([], "2026-12-07")[11][0].date, "2026-12-07", `${at} on a Monday it starts a new column`);
+
+    // streak and the muscle-split window count the right days
+    const run = [sess("2026-12-01"), sess("2026-12-02"), sess("2026-12-03")];
+    assert.equal(currentStreak(run, "2026-12-04"), 3, `${at} streak stands when today isn't logged yet`);
+    assert.equal(currentStreak([...run, sess("2026-12-04")], "2026-12-04"), 4, at);
+    assert.equal(currentStreak([sess("2026-12-01")], "2026-12-04"), 0, `${at} a gap breaks it`);
+    const ex = [{ id: "squat", group: "LEGS" }];
+    const wide = [sess("2026-11-04", 10, 1), sess("2026-11-05", 20, 1), sess("2026-12-04", 40, 1)];
+    assert.equal(groupSplit(wide, ex, 30, "2026-12-04").LEGS, 60, `${at} a 30-day window is exactly 30 days (Nov 5 – Dec 4)`);
+  }
+  delete process.env.TZ;
+  check("dates, the Monday-first calendar, streaks and day navigation are right in every timezone");
+
+  console.log(`\n${passed} checks passed.`);
+}
+
+main().catch((e) => {
+  console.error("\nFAILED:", e instanceof Error ? e.message : e);
+  process.exitCode = 1;
+});

@@ -10,11 +10,17 @@
  *    - the **first** account listed is the owner: it is the one seeded with the
  *      workbook history in `data/seed.json`.
  *
- * 2. The `accounts` table in Netlify Database: people who signed up in the app,
- *    plus any `APP_USERS` account whose password was changed in the app. A row
- *    takes precedence over the environment entry of the same name, so changing
- *    a password in Settings works for every account. Only a salted PBKDF2 hash
- *    is stored.
+ * 2. Accounts stored by the app: people who signed up, plus any `APP_USERS`
+ *    account whose password or username was changed in Settings. They live in
+ *    the `accounts` table in Netlify Database or, for a local run
+ *    (`LOCAL_ACCOUNTS=1`, which `npm run dev:netlify` sets), in
+ *    `.data/accounts.json`. A stored row takes precedence over the environment
+ *    entry of the same name, so changing a password in Settings works for every
+ *    account. Only a salted PBKDF2 hash is stored.
+ *
+ *    Renaming an `APP_USERS` account cannot edit the environment, so the old
+ *    name is recorded as "renamed" (`.data/account-renames.json` / Blobs): it
+ *    stops signing in, and the account carries on under its new name.
  *
  * Usernames are compared case-insensitively and stored lowercased. A short
  * digest of the current credential rides inside the session cookie, so a
@@ -25,6 +31,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "../../db/index.js";
 import { accounts as accountsTable } from "../../db/schema.js";
 import { digestMatches, hashPassword, sha256Hex, verifyPassword } from "./crypto";
+import { readDoc, writeDoc } from "./store";
 
 export interface EnvAccount {
   username: string;
@@ -33,7 +40,7 @@ export interface EnvAccount {
 
 export interface Account {
   username: string;
-  /** Where the credential currently in force comes from. */
+  /** Where the credential currently in force comes from (`db` = a stored row: database or local file). */
   source: "env" | "db";
   /** The plain password for `env`, the stored hash for `db`. Never leaves the server. */
   secret: string;
@@ -77,33 +84,132 @@ export function envAccounts(): EnvAccount[] {
   return out;
 }
 
-/** The first configured account — the one the workbook history belongs to. */
-export function ownerUsername(): string | null {
-  return envAccounts()[0]?.username ?? null;
+/** Where renamed `APP_USERS` accounts are remembered: old environment name -> current name. */
+const RENAMES_KEY = "account-renames";
+type Renames = Record<string, string>;
+const renames = async (): Promise<Renames> => (await readDoc<Renames>(RENAMES_KEY)) ?? {};
+
+/** The first configured account — the one the workbook history belongs to, under its current name. */
+export async function ownerUsername(): Promise<string | null> {
+  const first = envAccounts()[0]?.username;
+  if (!first) return null;
+  return (await renames())[first] ?? first;
 }
 
-/** True when this environment has a database, i.e. accounts can be created and passwords changed. */
-export const accountStoreAvailable = (): boolean => getDb() !== null;
+/** Local run: accounts live in `.data/accounts.json`. Never set on Netlify, whose filesystem is read-only. */
+const localAccounts = (): boolean => process.env.LOCAL_ACCOUNTS === "1";
 
-/** Sign-up is on whenever the database is, unless `ALLOW_REGISTRATION=false`. */
+/** True when accounts can be created and changed: a database, or a local run. */
+export const accountStoreAvailable = (): boolean => getDb() !== null || localAccounts();
+
+/** Sign-up is on whenever accounts can be stored, unless `ALLOW_REGISTRATION=false`. */
 export function registrationOpen(): boolean {
   return accountStoreAvailable() && (process.env.ALLOW_REGISTRATION ?? "").trim().toLowerCase() !== "false";
 }
 
-export async function findAccount(username: string): Promise<Account | undefined> {
-  const name = username.trim().toLowerCase();
-  if (!usernameOk(name)) return undefined;
-  const env = envAccounts().find((a) => a.username === name);
+/* ---------------- stored rows: database, or one local document ---------------- */
+
+type LocalRows = Record<string, { passwordHash: string; createdAt: string; updatedAt: string }>;
+const ROWS_KEY = "accounts";
+const localRows = async (): Promise<LocalRows> => (await readDoc<LocalRows>(ROWS_KEY)) ?? {};
+
+async function rowHash(username: string): Promise<string | undefined> {
   const db = getDb();
   if (db) {
     const [row] = await db
       .select({ passwordHash: accountsTable.passwordHash })
       .from(accountsTable)
-      .where(eq(accountsTable.username, name))
+      .where(eq(accountsTable.username, username))
       .limit(1);
-    if (row) return { username: name, source: "db", secret: row.passwordHash, inEnv: Boolean(env) };
+    return row?.passwordHash;
   }
+  if (!localAccounts()) return undefined;
+  return (await localRows())[username]?.passwordHash;
+}
+
+/** False when the name already has a row. */
+async function insertRow(username: string, passwordHash: string): Promise<boolean> {
+  const db = getDb();
+  if (db) {
+    const inserted = await db
+      .insert(accountsTable)
+      .values({ username, passwordHash })
+      .onConflictDoNothing()
+      .returning({ username: accountsTable.username });
+    return inserted.length > 0;
+  }
+  const rows = await localRows();
+  if (rows[username]) return false;
+  const now = new Date().toISOString();
+  rows[username] = { passwordHash, createdAt: now, updatedAt: now };
+  await writeDoc(ROWS_KEY, rows);
+  return true;
+}
+
+async function upsertRow(username: string, passwordHash: string): Promise<void> {
+  const db = getDb();
+  if (db) {
+    await db
+      .insert(accountsTable)
+      .values({ username, passwordHash })
+      .onConflictDoUpdate({ target: accountsTable.username, set: { passwordHash, updatedAt: new Date() } });
+    return;
+  }
+  const rows = await localRows();
+  const now = new Date().toISOString();
+  rows[username] = { passwordHash, createdAt: rows[username]?.createdAt ?? now, updatedAt: now };
+  await writeDoc(ROWS_KEY, rows);
+}
+
+/** Moves a row to a new name. False when `from` has no row or `to` is taken. */
+async function renameRow(from: string, to: string): Promise<boolean> {
+  const db = getDb();
+  if (db) {
+    try {
+      const moved = await db
+        .update(accountsTable)
+        .set({ username: to, updatedAt: new Date() })
+        .where(eq(accountsTable.username, from))
+        .returning({ username: accountsTable.username });
+      return moved.length > 0;
+    } catch {
+      return false; // the primary key refused: `to` already exists
+    }
+  }
+  const rows = await localRows();
+  if (!rows[from] || rows[to]) return false;
+  rows[to] = { ...rows[from], updatedAt: new Date().toISOString() };
+  delete rows[from];
+  await writeDoc(ROWS_KEY, rows);
+  return true;
+}
+
+async function deleteRow(username: string): Promise<void> {
+  const db = getDb();
+  if (db) {
+    await db.delete(accountsTable).where(eq(accountsTable.username, username));
+    return;
+  }
+  const rows = await localRows();
+  if (!rows[username]) return;
+  delete rows[username];
+  await writeDoc(ROWS_KEY, rows);
+}
+
+export async function findAccount(username: string): Promise<Account | undefined> {
+  const name = username.trim().toLowerCase();
+  if (!usernameOk(name)) return undefined;
+  let env = envAccounts().find((a) => a.username === name);
+  // An environment account renamed in the app no longer signs in under its old name.
+  if (env && name in (await renames())) env = undefined;
+  const hash = accountStoreAvailable() ? await rowHash(name) : undefined;
+  if (hash) return { username: name, source: "db", secret: hash, inEnv: Boolean(env) };
   return env ? { username: name, source: "env", secret: env.password, inEnv: true } : undefined;
+}
+
+/** From `APP_USERS`, either still under that name or renamed in the app. Such accounts can't be deleted. */
+export async function isEnvDerived(acct: Account): Promise<boolean> {
+  return acct.inEnv || Object.values(await renames()).includes(acct.username);
 }
 
 /** Always performs the hashing work, even for an account that does not exist. */
@@ -132,56 +238,76 @@ export type AccountResult = { ok: true } | { ok: false; status: number; error: s
 const unavailable: AccountResult = {
   ok: false,
   status: 503,
-  error: "Accounts can't be changed on this server: Netlify Database is not available.",
+  error: "Accounts can't be changed on this server: no account storage (Netlify Database) is available.",
 };
+
+const BAD_USERNAME =
+  "Usernames are 1–32 characters: lowercase letters, digits, dot, underscore or hyphen, starting with a letter or digit.";
+const TAKEN: AccountResult = { ok: false, status: 409, error: "That username is already taken." };
+
+/** A name is taken by an active environment account or by a stored row. */
+async function usernameTaken(name: string): Promise<boolean> {
+  const renamed = await renames();
+  if (envAccounts().some((a) => a.username === name && !(name in renamed))) return true;
+  return (await rowHash(name)) !== undefined;
+}
 
 /** Creates a brand-new account; refuses names already in use in either source. */
 export async function createAccount(username: string, password: string): Promise<AccountResult> {
-  const db = getDb();
-  if (!db) return unavailable;
-  if (!usernameOk(username))
-    return {
-      ok: false,
-      status: 400,
-      error:
-        "Usernames are 1–32 characters: lowercase letters, digits, dot, underscore or hyphen, starting with a letter or digit.",
-    };
+  if (!accountStoreAvailable()) return unavailable;
+  if (!usernameOk(username)) return { ok: false, status: 400, error: BAD_USERNAME };
   const problem = passwordProblem(password);
   if (problem) return { ok: false, status: 400, error: problem };
-  const taken = { ok: false as const, status: 409, error: "That username is already taken." };
-  if (envAccounts().some((a) => a.username === username)) return taken;
-  const inserted = await db
-    .insert(accountsTable)
-    .values({ username, passwordHash: await hashPassword(password) })
-    .onConflictDoNothing()
-    .returning({ username: accountsTable.username });
-  return inserted.length ? { ok: true } : taken;
+  if (await usernameTaken(username)) return TAKEN;
+  return (await insertRow(username, await hashPassword(password))) ? { ok: true } : TAKEN;
 }
 
 /** Sets a new password for an existing account (environment accounts get a row that overrides them). */
 export async function setPassword(username: string, password: string): Promise<AccountResult> {
-  const db = getDb();
-  if (!db) return unavailable;
+  if (!accountStoreAvailable()) return unavailable;
   const problem = passwordProblem(password);
   if (problem) return { ok: false, status: 400, error: problem };
-  const passwordHash = await hashPassword(password);
-  await db
-    .insert(accountsTable)
-    .values({ username, passwordHash })
-    .onConflictDoUpdate({ target: accountsTable.username, set: { passwordHash, updatedAt: new Date() } });
+  await upsertRow(username, await hashPassword(password));
   return { ok: true };
 }
 
-/** Removes an app-created account. Accounts listed in `APP_USERS` can't be deleted here. */
+/** Why `acct` can't take the name `next`, or null when it can. Checked before anything is moved. */
+export async function renameProblem(acct: Account, next: string): Promise<AccountResult | null> {
+  if (!accountStoreAvailable()) return unavailable;
+  if (!usernameOk(next)) return { ok: false, status: 400, error: BAD_USERNAME };
+  if (next === acct.username) return { ok: false, status: 400, error: "That is already your username." };
+  if (await usernameTaken(next)) return TAKEN;
+  return null;
+}
+
+/**
+ * Renames an account. A stored row moves to the new name; an `APP_USERS`
+ * account gets a row (carrying `password`) and its old environment name is
+ * recorded as renamed so it stops signing in. The caller moves the workouts.
+ */
+export async function renameAccount(acct: Account, next: string, password: string): Promise<AccountResult> {
+  const problem = await renameProblem(acct, next);
+  if (problem) return problem;
+  const moved =
+    acct.source === "db" ? await renameRow(acct.username, next) : await insertRow(next, await hashPassword(password));
+  if (!moved) return TAKEN;
+
+  const map = await renames();
+  if (acct.inEnv) map[acct.username] = next;
+  for (const key of Object.keys(map)) if (map[key] === acct.username) map[key] = next;
+  await writeDoc(RENAMES_KEY, map);
+  return { ok: true };
+}
+
+/** Removes an app-created account. Accounts from `APP_USERS` (even renamed ones) can't be deleted here. */
 export async function removeAccount(acct: Account): Promise<AccountResult> {
-  const db = getDb();
-  if (!db) return unavailable;
-  if (acct.inEnv)
+  if (!accountStoreAvailable()) return unavailable;
+  if (await isEnvDerived(acct))
     return {
       ok: false,
       status: 409,
-      error: "This account is defined in the site's APP_USERS setting, so it can't be deleted from the app.",
+      error: "This account is defined in the server's APP_USERS setting, so it can't be deleted from the app.",
     };
-  await db.delete(accountsTable).where(eq(accountsTable.username, acct.username));
+  await deleteRow(acct.username);
   return { ok: true };
 }

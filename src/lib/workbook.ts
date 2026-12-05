@@ -226,7 +226,7 @@ export function parseWorkoutSheet(grid: Cell[][]): Omit<WorkbookImport, "sheet">
   }
   templates.push({
     id: "legs-day",
-    name: "Legs",
+    name: "Legs day",
     items: exercises
       .filter((e) => e.group === "LEGS")
       .map((e) => ({ exercise_id: e.id, target_sets: e.working_sets })),

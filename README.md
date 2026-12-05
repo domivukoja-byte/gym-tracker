@@ -90,21 +90,47 @@ npm run seed         # re-extract the seed from Gym.xlsx (Python + openpyxl)
 ### Local development
 
 ```sh
-cp .env.example .env      # fill in APP_USERS (and a SESSION_SECRET)
+cp .env.example .env      # fill in SESSION_SECRET (APP_USERS is optional locally)
 npm run build             # build once
 npm run dev:netlify       # full stack on http://localhost:8899
 ```
 
 `npm run dev:netlify` reads `.env` (real environment variables win over the file), serves
-`dist/` and routes `/api/*` to the real function, using the `.data/state-<user>.json`
+`dist/` and routes `/api/*` to the real function, using the `.data/state_<user>.json`
 fallback store — so local behaviour matches production apart from Blobs itself. For hot
-reload, run `npm run dev` alongside it — Vite proxies `/api` to 8899.
+reload, run `npm run dev` alongside it — Vite proxies `/api` to 8899. Set `HOST=0.0.0.0` to
+reach it from other devices on your network.
+
+**Accounts without Netlify Database.** A local run sets `LOCAL_ACCOUNTS=1`, so "Create an
+account" on the sign-in screen and Settings → Change username / Change password / Delete
+account all work, storing salted password hashes in `.data/accounts.json`. Renaming an
+`APP_USERS` account records the old name in `.data/account-renames.json` so it stops signing
+in. Back up `.data/` to keep accounts and workouts.
+
+**Rest-timer alerts on a phone (Termux).** The timer's countdown runs from the clock, so it is
+right after the screen has been off. A web page can't make a sound with the screen off, and playing
+audio from it makes Android pause your music, so on Termux the local server posts the alerts as
+notifications instead (one for 10 s left, one for the end of the rest, each sent 3 s early to allow for
+delivery time) using Termux:API. To
+turn it on: install the **Termux:API** app from the same place as Termux (F-Droid), run
+`pkg install termux-api` in Termux, allow notifications for Termux:API in Android's settings, and
+restart the server — it prints `rest alerts: Termux notifications`. Without it the page beeps by
+itself while it is on screen. `REST_ALERTS=off` disables the notifications. See
+`netlify/lib/restAlerts.ts`.
+
+**Importing a workbook.** Settings → Import from Excel takes a file from the device or a
+OneDrive / SharePoint share link (one-off, not a sync). For a link the server downloads the
+file — only Microsoft hosts, https only, every redirect re-checked — and the browser parses it
+and shows the usual preview. The link must allow viewing without signing in ("Anyone with the
+link"); links limited to your organisation can't be fetched, so download those and choose the file.
 
 ## Layout
 
 - `src/` — SPA (pages: Dashboard, Log, History, Exercises, Settings)
 - `netlify/functions/api.ts` — the API: routing, auth and every endpoint
-- `netlify/lib/accounts.ts` — the `APP_USERS` account list and password checks
+- `netlify/lib/accounts.ts` — the `APP_USERS` account list, stored accounts (database or local file) and password checks
+- `netlify/lib/remoteWorkbook.ts` — downloads a workbook from a pasted share link
+- `netlify/lib/restAlerts.ts` — rest-timer notifications for a local Termux server
 - `netlify/lib/session.ts` — signed session cookies, CSRF and the sign-in throttle
 - `netlify/lib/state.ts` — the data model, one document per account
 - `netlify/lib/store.ts` — Blobs, with a per-account file fallback for local runs

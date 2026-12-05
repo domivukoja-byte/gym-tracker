@@ -9,7 +9,8 @@ import {
   type ReactNode,
 } from "react";
 import { api, AuthError, type SessionDraft } from "../lib/api";
-import type { Bootstrap, Exercise, Session, SyncResult, Template } from "../lib/types";
+import { clearDraft } from "../lib/draftCache";
+import type { Bootstrap, Exercise, Session, Template } from "../lib/types";
 
 interface DataContextValue {
   data: Bootstrap | null;
@@ -26,9 +27,7 @@ interface DataContextValue {
    */
   reloadQuiet: () => Promise<void>;
   clearAuthError: () => void;
-  /** Two-way OneDrive sync; refreshes local data if the sheet changed. */
-  syncNow: () => Promise<SyncResult>;
-  saveSession: (date: string, draft: SessionDraft) => Promise<void>;
+  saveSession: (date: string, draft: SessionDraft) => Promise<boolean>;
   deleteSession: (date: string) => Promise<void>;
   createExercise: (body: {
     name: string;
@@ -46,9 +45,6 @@ interface DataContextValue {
 
 const Ctx = createContext<DataContextValue | null>(null);
 
-/** One sync at a time — later callers await the in-flight run. */
-let syncFlight: Promise<SyncResult> | null = null;
-
 export function useData(): DataContextValue {
   const v = useContext(Ctx);
   if (!v) throw new Error("useData outside provider");
@@ -62,6 +58,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [needsAuth, setNeedsAuth] = useState(false);
   const [saveState, setSaveState] = useState<DataContextValue["saveState"]>("idle");
   const mounted = useRef(true);
+  const dataRef = useRef<Bootstrap | null>(null);
+  dataRef.current = data;
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -90,12 +88,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     void reload();
   }, [reload]);
 
-  const odConnected = useRef(false);
-  useEffect(() => {
-    odConnected.current = !!data?.onedrive?.connected;
-  }, [data]);
-
-  /** Refetch without toggling the global loading state (used after pulls). */
+  /** Refetch without toggling the global loading state. */
   const refreshQuiet = useCallback(async () => {
     try {
       const d = await api.bootstrap();
@@ -108,25 +101,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const syncNow = useCallback(async (): Promise<SyncResult> => {
-    if (!syncFlight) {
-      syncFlight = (async () => {
-        try {
-          const r = await api.onedriveSync();
-          if (r.connected && r.pulled.length > 0) await refreshQuiet();
-          return r;
-        } finally {
-          syncFlight = null;
-        }
-      })();
-    }
-    return syncFlight;
-  }, [refreshQuiet]);
-
-  const maybeAutoSync = useCallback(() => {
-    if (odConnected.current) void syncNow().catch(() => undefined);
-  }, [syncNow]);
-
   const handle = useCallback(async <T,>(fn: () => Promise<T>): Promise<T> => {
     try {
       return await fn();
@@ -137,7 +111,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const saveSession = useCallback(
-    async (date: string, draft: SessionDraft) => {
+    async (date: string, draft: SessionDraft): Promise<boolean> => {
       setSaveState("saving");
       try {
         await handle(() => api.saveSession(date, draft));
@@ -151,21 +125,22 @@ export function DataProvider({ children }: { children: ReactNode }) {
         });
         setSaveState("saved");
         window.setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 2000);
-        maybeAutoSync();
+        return true;
       } catch {
         setSaveState("error");
+        return false;
       }
     },
-    [handle, maybeAutoSync],
+    [handle],
   );
 
   const deleteSession = useCallback(
     async (date: string) => {
       await handle(() => api.deleteSession(date));
+      if (dataRef.current?.user) clearDraft(dataRef.current.user.username, date); // don't let a cached draft bring it back
       setData((cur) => (cur ? { ...cur, sessions: cur.sessions.filter((s) => s.date !== date) } : cur));
-      maybeAutoSync();
     },
-    [handle, maybeAutoSync],
+    [handle],
   );
 
   const createExercise = useCallback(
@@ -252,7 +227,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
       reload,
       reloadQuiet: refreshQuiet,
       clearAuthError: () => setNeedsAuth(false),
-      syncNow,
       saveSession,
       deleteSession,
       createExercise,
@@ -270,7 +244,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
       saveState,
       reload,
       refreshQuiet,
-      syncNow,
       saveSession,
       deleteSession,
       createExercise,

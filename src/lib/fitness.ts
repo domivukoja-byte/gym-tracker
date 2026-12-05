@@ -127,9 +127,7 @@ export function volumeSeries(sessions: Session[]) {
 /** Volume by muscle group over the trailing window (days, ending today or last session). */
 export function groupSplit(sessions: Session[], exercises: Exercise[], days: number, endDate: string) {
   const byId = new Map(exercises.map((e) => [e.id, e]));
-  const from = new Date(endDate + "T00:00:00");
-  from.setDate(from.getDate() - days + 1);
-  const fromStr = from.toISOString().slice(0, 10);
+  const fromStr = addDays(endDate, -(days - 1));
   const out: Record<MuscleGroup, number> = { PUSH: 0, PULL: 0, LEGS: 0 };
   for (const s of sessions) {
     if (s.date < fromStr || s.date > endDate) continue;
@@ -144,14 +142,11 @@ export function groupSplit(sessions: Session[], exercises: Exercise[], days: num
 export function currentStreak(sessions: Session[], today: string): number {
   const days = new Set(sessions.map((s) => s.date));
   let streak = 0;
-  const d = new Date(today + "T00:00:00");
   // allow the streak to stand if today isn't logged yet but yesterday was
-  if (!days.has(today)) d.setDate(d.getDate() - 1);
-  for (;;) {
-    const key = d.toISOString().slice(0, 10);
-    if (!days.has(key)) break;
+  let key = days.has(today) ? today : addDays(today, -1);
+  while (days.has(key)) {
     streak++;
-    d.setDate(d.getDate() - 1);
+    key = addDays(key, -1);
   }
   return streak;
 }
@@ -168,13 +163,66 @@ export function fmtKg(v: number): string {
   return Math.round(v) + " kg";
 }
 
+/** Always English (day before month), whatever language the phone or browser is set to. */
+const DATE_LOCALE = "en-GB";
+
 export function fmtDate(iso: string, opts?: Intl.DateTimeFormatOptions): string {
-  return new Date(iso + "T00:00:00").toLocaleDateString(undefined,
+  return new Date(iso + "T00:00:00").toLocaleDateString(
+    DATE_LOCALE,
     opts ?? { weekday: "short", day: "numeric", month: "short" },
   );
 }
 
 export function todayISO(): string {
-  const d = new Date();
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  return isoOf(new Date());
 }
+
+/**
+ * YYYY-MM-DD of a Date's calendar day in the device's own timezone. (`toISOString()` is UTC: in
+ * UTC+1/+2 it turns local midnight into the day before, which shifted dates by one.)
+ */
+export function isoOf(d: Date): string {
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+/** The date `delta` days after (or before) `iso`. */
+export function addDays(iso: string, delta: number): string {
+  const d = new Date(iso + "T12:00:00"); // noon: safe across daylight-saving changes
+  d.setDate(d.getDate() + delta);
+  return isoOf(d);
+}
+
+/** The last 12 weeks as columns, each Monday..Sunday, ending with the current week; future days are null. */
+export function trainingCalendar(sessions: Session[], today: string): ({ date: string; volume: number } | null)[][] {
+  const vols = new Map(sessions.map((s) => [s.date, totalVolume(s)]));
+  const monday = new Date(today + "T12:00:00");
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7)); // back to Monday (getDay: Sun=0)
+  const firstMonday = isoOf(monday);
+  const weeks: ({ date: string; volume: number } | null)[][] = [];
+  for (let w = 0; w < 12; w++) {
+    const week: ({ date: string; volume: number } | null)[] = [];
+    for (let d = 0; d < 7; d++) {
+      const iso = addDays(firstMonday, (w - 11) * 7 + d);
+      week.push(iso > today ? null : { date: iso, volume: vols.get(iso) ?? 0 });
+    }
+    weeks.push(week);
+  }
+  return weeks;
+}
+
+/**
+ * Last time's values for row `j`, matched by kind: the n-th warm-up row gets the
+ * n-th warm-up of last time, the n-th working row the n-th working set (extra
+ * working rows reuse the last one). Matching by position instead would hand a
+ * warm-up's numbers to a working set whenever the warm-up counts differ.
+ */
+export function ghostFor(last: SetEntry[] | undefined, rows: SetEntry[], j: number): SetEntry | undefined {
+  if (!last || !rows[j]) return undefined;
+  const warm = rows[j].warmup;
+  const nth = rows.slice(0, j).filter((r) => r.warmup === warm).length;
+  const pool = last.filter((g) => g.warmup === warm && g.reps != null && g.weight != null);
+  return pool[nth] ?? (warm ? undefined : pool[pool.length - 1]);
+}
+

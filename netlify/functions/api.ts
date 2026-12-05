@@ -5,16 +5,18 @@
  * of the SPA fallback in `netlify.toml`.
  *
  * - sign-in is username + password against the accounts in `APP_USERS` and
- *   the `accounts` table in Netlify Database (see `lib/accounts.ts`); people
- *   can sign up from the login screen and change their password or delete
- *   their account in Settings;
+ *   the stored accounts (Netlify Database, or a local file for a local run —
+ *   see `lib/accounts.ts`); people can sign up from the login screen and
+ *   change their username or password, or delete their account, in Settings;
  * - storage is one JSON document per account (see `lib/state.ts`) in Netlify
  *   Blobs, so no one can reach another account's workouts;
  * - responses are private/no-store and mutations must be same-origin;
- * - `/api/import` merges a workbook the browser parsed locally (see
- *   `src/lib/workbook.ts`), so no file ever leaves the device;
- * - the OneDrive/Excel sync is parked: its endpoints answer, but always report
- *   `configured: false`, so Settings shows its "not enabled yet" state.
+ * - `/api/import` merges a workbook the browser parsed (see
+ *   `src/lib/workbook.ts`); `/api/fetch-workbook` downloads a workbook from a
+ *   pasted OneDrive/SharePoint share link so the browser can parse that too;
+ * - `/api/rest-timer` lets a local server (Termux) post the rest timer's
+ *   10-second and end-of-rest alerts as notifications, which work with the
+ *   screen off and don't pause music (see `lib/restAlerts.ts`).
  */
 
 import type { Config, Context } from "@netlify/functions";
@@ -32,17 +34,22 @@ import {
   updateTemplate,
   type Result,
 } from "../lib/state";
-import { deleteDoc } from "../lib/store";
+import { deleteDoc, readDoc, withLock, writeDoc } from "../lib/store";
+import { downloadWorkbook } from "../lib/remoteWorkbook";
+import { cancelRest, restAlertsAvailable, scheduleRest } from "../lib/restAlerts";
 import {
   accountStoreAvailable,
   createAccount,
   envAccounts,
   findAccount,
+  isEnvDerived,
   ownerUsername,
   passwordFingerprint,
   passwordMatches,
   registrationOpen,
   removeAccount,
+  renameAccount,
+  renameProblem,
   setPassword,
   type Account,
 } from "../lib/accounts";
@@ -97,12 +104,14 @@ const notConfigured = (): Response =>
     503,
   );
 
-const whoAmI = (username: string) => ({ username, owner: username === ownerUsername() });
+const whoAmI = async (username: string) => ({ username, owner: username === (await ownerUsername()) });
 
 /** A fresh session cookie for the credential currently in force for `acct`. */
 async function signedInResponse(secret: string, acct: Account, request: Request, status = 200): Promise<Response> {
   const token = await issueToken(secret, { user: acct.username, fingerprint: await passwordFingerprint(acct) });
-  return json({ ok: true, user: whoAmI(acct.username) }, status, { "Set-Cookie": sessionCookie(token, request) });
+  return json({ ok: true, user: await whoAmI(acct.username) }, status, {
+    "Set-Cookie": sessionCookie(token, request),
+  });
 }
 
 async function login(request: Request, context: Context | undefined): Promise<Response> {
@@ -184,6 +193,46 @@ async function changePassword(
   return signedInResponse(secret, updated, request);
 }
 
+async function changeUsername(
+  request: Request,
+  context: Context | undefined,
+  secret: string,
+  acct: Account,
+): Promise<Response> {
+  const parsed = (await body(request)) as { newUsername?: unknown; password?: unknown } | null;
+  const next = typeof parsed?.newUsername === "string" ? parsed.newUsername.trim().toLowerCase() : "";
+  const password = typeof parsed?.password === "string" ? parsed.password : "";
+  if (!next || !password) return json({ error: "New username and current password required" }, 400);
+
+  const key = `${clientIp(context)}|${acct.username}`;
+  const { blocked, retryAfter } = throttleState(key);
+  if (blocked) return tooMany(retryAfter);
+  if (!(await passwordMatches(acct, password))) {
+    noteFailure(key);
+    return json({ error: "Password is incorrect." }, 403);
+  }
+  clearFailures(key);
+
+  const problem = await renameProblem(acct, next);
+  if (problem && !problem.ok) return json({ error: problem.error }, problem.status);
+
+  // Copy the workouts across first, so a failed rename can never strand them.
+  const doc = await readDoc(stateKey(acct.username));
+  if (doc) await writeDoc(stateKey(next), doc);
+  const r = await renameAccount(acct, next, password);
+  if (!r.ok) {
+    if (doc) await deleteDoc(stateKey(next));
+    return json({ error: r.error }, r.status);
+  }
+  await deleteDoc(stateKey(acct.username));
+
+  const updated = await findAccount(next);
+  if (!updated) return json({ error: "Account not found" }, 404);
+  // Other devices still hold cookies for the old name and are signed out;
+  // this one gets a fresh cookie.
+  return signedInResponse(secret, updated, request);
+}
+
 async function deleteAccount(request: Request, context: Context | undefined, acct: Account): Promise<Response> {
   const parsed = (await body(request)) as { password?: unknown } | null;
   const password = typeof parsed?.password === "string" ? parsed.password : "";
@@ -205,6 +254,16 @@ async function deleteAccount(request: Request, context: Context | undefined, acc
 }
 
 export default async function handler(request: Request, context: Context): Promise<Response> {
+  try {
+    return await route(request, context);
+  } catch (e) {
+    // e.g. the saved document can't be read: fail the request, change nothing.
+    console.error("api error:", request.method, new URL(request.url).pathname, e);
+    return json({ error: "Couldn't read or save your data just now. Nothing was changed — try again." }, 500);
+  }
+}
+
+async function route(request: Request, context: Context): Promise<Response> {
   const { pathname } = new URL(request.url);
 
   // CSRF first: state-changing requests must be same-origin, signed in or not.
@@ -227,6 +286,23 @@ export default async function handler(request: Request, context: Context): Promi
   const secret = process.env.SESSION_SECRET ?? "";
   const signedIn = secret ? await sessionAccount(secret, readSessionCookie(request)) : null;
   if (!signedIn) return json({ error: "Sign in required" }, 401);
+
+  // Every route below reads the account's document, changes it and writes it back, so two
+  // requests at once could overwrite each other (a refresh during a workout does exactly that:
+  // an autosave and a page load together). They run one at a time per account instead. Routes
+  // that don't touch the document and can be slow stay outside the queue.
+  if (pathname === "/api/fetch-workbook" || pathname === "/api/rest-timer")
+    return signedInRoutes(request, context, secret, signedIn, pathname);
+  return withLock(`account:${signedIn.user}`, () => signedInRoutes(request, context, secret, signedIn, pathname));
+}
+
+async function signedInRoutes(
+  request: Request,
+  context: Context,
+  secret: string,
+  signedIn: { user: string; account: Account },
+  pathname: string,
+): Promise<Response> {
   const user = signedIn.user;
 
   if (pathname === "/api/bootstrap" && request.method === "GET") {
@@ -235,8 +311,7 @@ export default async function handler(request: Request, context: Context): Promi
       exercises: state.exercises,
       templates: state.templates,
       sessions: state.sessions,
-      onedrive: { connected: false },
-      user: whoAmI(user),
+      user: await whoAmI(user),
     });
   }
 
@@ -244,42 +319,54 @@ export default async function handler(request: Request, context: Context): Promi
 
   if (pathname === "/api/account" && request.method === "GET")
     return json({
-      ...whoAmI(user),
+      ...(await whoAmI(user)),
       canChangePassword: accountStoreAvailable(),
-      canDelete: accountStoreAvailable() && !signedIn.account.inEnv,
+      canChangeUsername: accountStoreAvailable(),
+      canDelete: accountStoreAvailable() && !(await isEnvDerived(signedIn.account)),
     });
   if (pathname === "/api/account/password" && request.method === "POST")
     return changePassword(request, context, secret, signedIn.account);
+  if (pathname === "/api/account/username" && request.method === "POST")
+    return changeUsername(request, context, secret, signedIn.account);
   if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, context, signedIn.account);
 
-  /* ---------------- OneDrive (not enabled on this deployment) ---------------- */
+  /* ---------------- rest timer alerts ---------------- */
 
-  if (pathname === "/api/onedrive/status" && request.method === "GET")
-    return json({
-      configured: false,
-      connected: false,
-      shareUrl: null,
-      lastSyncAt: null,
-      workbook: null,
-    });
-
-  if (pathname.startsWith("/api/onedrive/")) {
-    if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-    if (pathname === "/api/onedrive/disconnect") return json({ ok: true });
-    if (pathname === "/api/onedrive/sync")
-      return json({
-        connected: false,
-        pulled: [],
-        pushed: [],
-        conflicts: [],
-        created: [],
-        extended: [],
-        unchanged: 0,
-      });
-    return json({ error: "OneDrive sync is not enabled on this deployment." }, 501);
+  // `alerts: true` tells the page the server will notify, so it stays quiet itself.
+  if (pathname === "/api/rest-timer" && request.method === "POST") {
+    const payload = (await body(request)) as { seconds?: unknown } | null;
+    const seconds = payload?.seconds;
+    if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 1 || seconds > 3600)
+      return json({ error: "seconds must be a whole number from 1 to 3600" }, 400);
+    if (!restAlertsAvailable()) return json({ alerts: false });
+    scheduleRest(user, seconds);
+    return json({ alerts: true });
+  }
+  if (pathname === "/api/rest-timer" && request.method === "DELETE") {
+    if (restAlertsAvailable()) cancelRest(user);
+    return json({ alerts: restAlertsAvailable() });
   }
 
   /* ---------------- workbook import ---------------- */
+
+  // Download a workbook from a pasted share link; the browser parses it and
+  // previews the import exactly as for a file picked from disk.
+  if (pathname === "/api/fetch-workbook" && request.method === "POST") {
+    const payload = (await body(request)) as { url?: unknown } | null;
+    const got = await downloadWorkbook(typeof payload?.url === "string" ? payload.url : "");
+    if (!got.ok) {
+      console.warn("fetch-workbook failed:", got.status, got.detail?.join(" | "));
+      return json({ error: got.error, detail: got.detail }, got.status);
+    }
+    return new Response(new Uint8Array(got.bytes), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": "private, no-store",
+        "X-Filename": encodeURIComponent(got.filename),
+      },
+    });
+  }
 
   if (pathname === "/api/import" && request.method === "POST") {
     const payload = (await body(request)) as { dryRun?: unknown } | null;

@@ -6,7 +6,8 @@ import { useRestTimer } from "../components/RestTimer";
 import type { SessionDraft } from "../lib/api";
 import type { Exercise, SetEntry } from "../lib/types";
 import { GROUP_COLORS } from "../lib/types";
-import { estimate1RM, fmtDate, fmtKg, personalRecords, todayISO } from "../lib/fitness";
+import { addDays, estimate1RM, fmtDate, fmtKg, ghostFor, personalRecords, todayISO } from "../lib/fitness";
+import { clearDraft, filledKey, loadDraft, markSynced, pickDraft, pruneDrafts, saveDraft } from "../lib/draftCache";
 
 function buildRows(ex: Exercise): SetEntry[] {
   return [
@@ -23,6 +24,9 @@ function cloneDraft(d: SessionDraft): SessionDraft {
   };
 }
 
+/** Ticks are tracked per exercise (not per position in the list), so removing one exercise can't move another's. */
+const doneKey = (exerciseId: string, j: number) => `${exerciseId}:${j}`;
+
 export default function LogWorkout() {
   const { data, saveSession, saveState } = useData();
   const sessions = useSessions();
@@ -37,6 +41,13 @@ export default function LogWorkout() {
   const initKey = useRef<string>("");
   const draftRef = useRef<SessionDraft | null>(null);
   draftRef.current = draft;
+  /** The day `draft` belongs to (it lags `date` for a moment after the day changes). */
+  const draftDate = useRef<string>("");
+  const dirtyRef = useRef(false);
+  /** What the server is known to hold for this day (see lib/draftCache.ts). */
+  const syncedRef = useRef<string>("[]");
+  const saveChain = useRef<Promise<void>>(Promise.resolve());
+  const user = data?.user?.username ?? "";
 
   const exercises = useMemo(() => data?.exercises ?? [], [data]);
   const exMap = useMemo(() => new Map(exercises.map((e) => [e.id, e])), [exercises]);
@@ -45,31 +56,53 @@ export default function LogWorkout() {
   useEffect(() => {
     if (!data || initKey.current === date) return;
     const existing = data.sessions.find((s) => s.date === date);
-    const next: SessionDraft = existing
-      ? cloneDraft(existing)
-      : { template_id: null, notes: null, items: [] };
-    // pad rows up to the exercise defaults so targets are visible
-    next.items = next.items.map((it) => {
-      const ex = exMap.get(it.exercise_id);
-      if (!ex) return it;
-      const sets = it.sets.map((s) => ({ ...s }));
-      while (sets.filter((s) => s.warmup).length < ex.warmup_slots)
-        sets.unshift({ warmup: true, reps: null, weight: null });
-      while (sets.filter((s) => !s.warmup).length < ex.working_sets)
-        sets.push({ warmup: false, reps: null, weight: null });
-      return { ...it, sets };
-    });
+    const serverKey = filledKey(existing);
+    const cached = user ? loadDraft(user, date) : null;
+    // This device's own draft (with planned exercises that have nothing logged yet) is used when it
+    // agrees with the server, or adds edits the server hasn't received. If the server's copy changed
+    // elsewhere, the server wins.
+    const pick = pickDraft(cached, serverKey);
+    let next: SessionDraft;
+    if (pick.use && cached) {
+      next = cloneDraft(cached.draft);
+      next.items = next.items.filter((it) => exMap.has(it.exercise_id));
+    } else {
+      next = existing ? cloneDraft(existing) : { template_id: null, notes: null, items: [] };
+      // pad rows up to the exercise defaults so targets are visible
+      next.items = next.items.map((it) => {
+        const ex = exMap.get(it.exercise_id);
+        if (!ex) return it;
+        const sets = it.sets.map((s) => ({ ...s }));
+        while (sets.filter((s) => s.warmup).length < ex.warmup_slots)
+          sets.unshift({ warmup: true, reps: null, weight: null });
+        while (sets.filter((s) => !s.warmup).length < ex.working_sets)
+          sets.push({ warmup: false, reps: null, weight: null });
+        return { ...it, sets };
+      });
+    }
+    const unsent = pick.unsent;
+    syncedRef.current = serverKey;
+    draftDate.current = date;
     setDraft(next);
     const flags: Record<string, boolean> = {};
-    next.items.forEach((it, i) =>
+    next.items.forEach((it) =>
       it.sets.forEach((s, j) => {
-        if (s.reps != null && s.weight != null) flags[`${i}:${j}`] = true;
+        if (s.reps != null && s.weight != null) flags[doneKey(it.exercise_id, j)] = true;
       }),
     );
     setDone(flags);
-    setDirty(false);
+    dirtyRef.current = unsent; // edits that never reached the server get sent now
+    setDirty(unsent);
     initKey.current = date;
-  }, [data, date, exMap]);
+    if (user) pruneDrafts(user, todayISO());
+  }, [data, date, exMap, user]);
+
+  /* ---- keep the full draft on this device ---- */
+  useEffect(() => {
+    if (!draft || !user || draftDate.current !== date) return;
+    if (draft.items.length === 0) clearDraft(user, date);
+    else saveDraft(user, date, { draft, synced: syncedRef.current });
+  }, [draft, date, user]);
 
   /* ---- ghost values: last session (other dates) per exercise ---- */
   const ghosts = useMemo(() => {
@@ -87,37 +120,52 @@ export default function LogWorkout() {
     [sessions, exercises, date],
   );
 
-  /* ---- debounced auto-save (cloud) ---- */
-  const persist = useCallback(() => {
-    const d = draftRef.current;
-    if (!d) return;
-    const items = d.items
-      .map((it) => ({
-        exercise_id: it.exercise_id,
-        sets: it.sets.filter((s) => s.reps != null || s.weight != null),
-      }))
-      .filter((it) => it.sets.length > 0);
-    void saveSession(date, { template_id: d.template_id, notes: d.notes, items });
-  }, [date, saveSession]);
-
-  const pending = useRef(false);
-  useEffect(() => {
-    if (!dirty || !draft) return;
-    pending.current = true;
-    const t = window.setTimeout(() => {
-      pending.current = false;
-      persist();
+  /* ---- debounced auto-save ---- */
+  // One save at a time, oldest first, so a slow request can never overwrite a newer one.
+  const flush = useCallback(
+    (forDate: string) => {
+      const d = draftRef.current;
+      if (!d || !dirtyRef.current || draftDate.current !== forDate) return;
+      dirtyRef.current = false;
       setDirty(false);
-    }, 700);
-    return () => {
-      window.clearTimeout(t);
-      if (pending.current) {
-        pending.current = false;
-        persist();
-        setDirty(false);
-      }
+      const body: SessionDraft = {
+        template_id: d.template_id,
+        notes: d.notes,
+        items: d.items
+          .map((it) => ({ exercise_id: it.exercise_id, sets: it.sets.filter((s) => s.reps != null || s.weight != null) }))
+          .filter((it) => it.sets.length > 0),
+      };
+      const key = filledKey(body);
+      saveChain.current = saveChain.current.then(async () => {
+        if (!(await saveSession(forDate, body))) return;
+        if (draftDate.current === forDate) syncedRef.current = key;
+        if (user) markSynced(user, forDate, key);
+      });
+    },
+    [saveSession, user],
+  );
+
+  useEffect(() => {
+    if (!dirty) return;
+    const t = window.setTimeout(() => flush(date), 700);
+    return () => window.clearTimeout(t);
+  }, [draft, dirty, date, flush]);
+
+  // Leaving the page or switching day: send whatever is still waiting.
+  useEffect(() => () => flush(date), [date, flush]);
+
+  // The phone may freeze or discard the page once it is in the background.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") flush(date);
     };
-  }, [draft, dirty, persist]);
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onHide);
+    };
+  }, [date, flush]);
 
   /* ---- mutation helpers ---- */
   const mutate = useCallback((fn: (d: SessionDraft) => void) => {
@@ -127,6 +175,7 @@ export default function LogWorkout() {
       fn(next);
       return next;
     });
+    dirtyRef.current = true;
     setDirty(true);
   }, []);
 
@@ -156,7 +205,16 @@ export default function LogWorkout() {
     setShowAdd(false);
   };
 
-  const removeExercise = (idx: number) => mutate((d) => void d.items.splice(idx, 1));
+  const removeExercise = (idx: number) => {
+    const id = draft?.items[idx]?.exercise_id;
+    mutate((d) => void d.items.splice(idx, 1));
+    if (id)
+      setDone((cur) => {
+        const next: Record<string, boolean> = {};
+        for (const k of Object.keys(cur)) if (!k.startsWith(`${id}:`)) next[k] = cur[k];
+        return next;
+      });
+  };
 
   const updateSet = (i: number, j: number, patch: Partial<SetEntry>) =>
     mutate((d) => Object.assign(d.items[i].sets[j], patch));
@@ -165,13 +223,20 @@ export default function LogWorkout() {
     mutate((d) => void d.items[i].sets.push({ warmup: false, reps: null, weight: null }));
 
   const removeSet = (i: number, j: number) => {
+    const id = draft?.items[i]?.exercise_id;
     mutate((d) => void d.items[i].sets.splice(j, 1));
+    if (!id) return;
+    // Ticks of the sets after the removed one move up with them.
     setDone((cur) => {
       const next: Record<string, boolean> = {};
       for (const k of Object.keys(cur)) {
-        const [a, b] = k.split(":").map(Number);
-        if (a !== i) next[k] = cur[k];
-        else if (b < j) next[k] = cur[k];
+        const at = k.lastIndexOf(":");
+        if (k.slice(0, at) !== id) next[k] = cur[k];
+        else {
+          const row = Number(k.slice(at + 1));
+          if (row < j) next[k] = cur[k];
+          else if (row > j) next[doneKey(id, row - 1)] = cur[k];
+        }
       }
       return next;
     });
@@ -181,7 +246,7 @@ export default function LogWorkout() {
     const item = draft?.items[i];
     const set = item?.sets[j];
     if (!item || !set) return;
-    const key = `${i}:${j}`;
+    const key = doneKey(item.exercise_id, j);
     if (done[key]) {
       setDone((cur) => ({ ...cur, [key]: false }));
       return;
@@ -189,7 +254,7 @@ export default function LogWorkout() {
     let r = set.reps;
     let w = set.weight;
     if (r == null || w == null) {
-      const ghost = ghosts.get(item.exercise_id)?.[j];
+      const ghost = ghostFor(ghosts.get(item.exercise_id), item.sets, j);
       if (ghost && ghost.reps != null && ghost.weight != null) {
         r = ghost.reps;
         w = ghost.weight;
@@ -198,14 +263,10 @@ export default function LogWorkout() {
     }
     if (r == null || w == null) return; // needs manual input first
     setDone((cur) => ({ ...cur, [key]: true }));
-    if (!set.warmup) timer.start();
+    timer.start(); // rest after warm-up sets as well as working sets
   };
 
-  const shiftDate = (delta: number) => {
-    const d = new Date(date + "T00:00:00");
-    d.setDate(d.getDate() + delta);
-    setParams({ date: d.toISOString().slice(0, 10) });
-  };
+  const shiftDate = (delta: number) => setParams({ date: addDays(date, delta) });
 
   if (!draft) return null;
 
@@ -231,7 +292,7 @@ export default function LogWorkout() {
           </button>
           <div>
             <h1 className="text-lg font-bold leading-tight text-white">{fmtDate(date, { weekday: "long" })}</h1>
-            <p className="text-xs text-slate-500">{fmtDate(date, { day: "numeric", month: "long", year: "numeric" })}</p>
+            <p className="text-xs text-stone-500">{fmtDate(date, { day: "numeric", month: "long", year: "numeric" })}</p>
           </div>
           <button className="btn-ghost !px-2" onClick={() => shiftDate(1)} aria-label="Next day">
             <ChevronRight className="h-4 w-4" />
@@ -239,12 +300,12 @@ export default function LogWorkout() {
         </div>
         <div className="text-right">
           <div className="text-sm font-semibold text-white">{fmtKg(summary.volume)}</div>
-          <div className="text-[11px] text-slate-500">
+          <div className="text-[11px] text-stone-500">
             {summary.sets} working sets ·{" "}
             {saveState === "saving" ? (
               <span className="text-amber-400">saving…</span>
             ) : saveState === "saved" ? (
-              <span className="text-emerald-400">saved</span>
+              <span className="text-amber-400">saved</span>
             ) : saveState === "error" ? (
               <span className="text-red-400">save failed — retrying on next edit</span>
             ) : (
@@ -259,20 +320,20 @@ export default function LogWorkout() {
         <section className="space-y-3">
           <div className="card p-4">
             <h2 className="mb-1 text-sm font-semibold text-white">Start a workout</h2>
-            <p className="mb-4 text-xs text-slate-500">Pick a day plan — every value is prefilled from your last session.</p>
+            <p className="mb-4 text-xs text-stone-500">Pick a day plan — every value is prefilled from your last session.</p>
             <div className="grid gap-2 sm:grid-cols-3">
               {(data?.templates ?? []).map((t) => (
                 <button
                   key={t.id}
-                  className="rounded-xl border border-line bg-black/20 p-3 text-left transition hover:border-emerald-500/50"
+                  className="rounded-xl border border-line bg-black/20 p-3 text-left transition hover:border-amber-500/50"
                   onClick={() => startFromTemplate(t.id)}
                 >
                   <div className="text-sm font-semibold text-white">{t.name}</div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">{t.items.length} exercises</div>
+                  <div className="mt-0.5 text-[11px] text-stone-500">{t.items.length} exercises</div>
                 </button>
               ))}
               <button
-                className="rounded-xl border border-dashed border-line p-3 text-left text-sm text-slate-400 transition hover:border-emerald-500/50 hover:text-slate-200"
+                className="rounded-xl border border-dashed border-line p-3 text-left text-sm text-stone-400 transition hover:border-amber-500/50 hover:text-stone-200"
                 onClick={() => setShowAdd(true)}
               >
                 <Plus className="mb-1 h-4 w-4" /> Start empty / add exercises
@@ -298,12 +359,12 @@ export default function LogWorkout() {
                 </div>
                 <div className="flex items-center gap-2">
                   {pr && (
-                    <span className="hidden text-[11px] text-slate-500 sm:inline">
+                    <span className="hidden text-[11px] text-stone-500 sm:inline">
                       PR {Math.round(pr.e1rm)} kg
                     </span>
                   )}
                   <button
-                    className="rounded-lg p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-400"
+                    className="rounded-lg p-1.5 text-stone-500 hover:bg-red-500/10 hover:text-red-400"
                     onClick={() => removeExercise(i)}
                     aria-label={`Remove ${ex.name}`}
                   >
@@ -314,9 +375,8 @@ export default function LogWorkout() {
 
               <div className="divide-y divide-line/60">
                 {item.sets.map((set, j) => {
-                  const key = `${i}:${j}`;
-                  const isDone = !!done[key];
-                  const ghostSet = ghost?.[j];
+                  const isDone = !!done[doneKey(item.exercise_id, j)];
+                  const ghostSet = ghostFor(ghost, item.sets, j);
                   const ghostLabel =
                     ghostSet && ghostSet.reps != null && ghostSet.weight != null
                       ? `${ghostSet.weight}×${ghostSet.reps}`
@@ -327,12 +387,17 @@ export default function LogWorkout() {
                       : null;
                   const isPr = e != null && pr != null && e > pr.e1rm + 1e-9;
                   return (
-                    <div key={j} className={`flex items-center gap-2 px-3 py-2 ${set.warmup ? "bg-black/20" : ""}`}>
+                    <div
+                      key={j}
+                      className={`flex items-center gap-2 px-3 py-2 ${
+                        isPr ? "bg-amber-500/10 shadow-[inset_3px_0_0_0_#fbbf24]" : set.warmup ? "bg-black/20" : ""
+                      }`}
+                    >
                       <button
                         className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition ${
                           isDone
-                            ? "border-emerald-500 bg-emerald-500 text-emerald-950"
-                            : "border-line text-slate-600 hover:border-slate-500"
+                            ? "border-amber-500 bg-amber-500 text-amber-950"
+                            : "border-line text-stone-600 hover:border-stone-500"
                         }`}
                         onClick={() => toggleDone(i, j)}
                         aria-label={isDone ? "Mark set not done" : "Log set"}
@@ -340,8 +405,14 @@ export default function LogWorkout() {
                         <Check className="h-4 w-4" />
                       </button>
 
-                      <span className="w-9 shrink-0 text-center text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      <span
+                        className={`w-9 shrink-0 text-center text-[10px] font-semibold uppercase tracking-wide ${
+                          isPr ? "text-amber-300" : "text-stone-500"
+                        }`}
+                        title={isPr ? "New best estimated 1RM" : undefined}
+                      >
                         {set.warmup ? "WU" : `S${item.sets.slice(0, j).filter((s) => !s.warmup).length + 1}`}
+                        {isPr && <span className="sr-only"> — personal record</span>}
                       </span>
 
                       <Stepper
@@ -349,29 +420,31 @@ export default function LogWorkout() {
                         step={2.5}
                         suffix="kg"
                         ghost={ghostLabel ? ghostLabel.split("×")[0] : null}
+                        highlight={isPr}
                         onChange={(v) => updateSet(i, j, { weight: v })}
                       />
-                      <span className="text-slate-600">×</span>
+                      <span className="text-stone-600">×</span>
                       <Stepper
                         value={set.reps}
                         step={1}
                         suffix="reps"
                         ghost={ghostLabel ? ghostLabel.split("×")[1] : null}
+                        highlight={isPr}
                         onChange={(v) => updateSet(i, j, { reps: v })}
                       />
 
-                      {isPr ? (
-                        <span className="chip shrink-0 border-amber-500/40 bg-amber-500/15 text-amber-300" title="New best e1RM!">
-                          PR
-                        </span>
-                      ) : e != null ? (
-                        <span className="hidden shrink-0 text-[11px] tabular-nums text-slate-500 sm:inline">
+                      {e != null && (
+                        <span
+                          className={`hidden shrink-0 text-[11px] tabular-nums sm:inline ${
+                            isPr ? "font-semibold text-amber-300" : "text-stone-500"
+                          }`}
+                        >
                           {Math.round(e)}
                         </span>
-                      ) : null}
+                      )}
 
                       <button
-                        className="ml-auto rounded-lg p-1.5 text-slate-600 hover:bg-white/5 hover:text-slate-300 sm:hidden"
+                        className="ml-auto rounded-lg p-1.5 text-stone-600 hover:bg-white/5 hover:text-stone-300 sm:hidden"
                         onClick={() => removeSet(i, j)}
                         aria-label="Remove set"
                       >
@@ -387,7 +460,7 @@ export default function LogWorkout() {
                   <Plus className="h-3.5 w-3.5" /> Add set
                 </button>
                 <button
-                  className="hidden text-xs text-slate-600 hover:text-red-400 sm:block"
+                  className="hidden text-xs text-stone-600 hover:text-red-400 sm:block"
                   onClick={() => removeSet(i, item.sets.length - 1)}
                 >
                   Remove last set
@@ -416,12 +489,15 @@ function Stepper({
   step,
   suffix,
   ghost,
+  highlight = false,
   onChange,
 }: {
   value: number | null;
   step: number;
   suffix: string;
   ghost: string | null;
+  /** A personal-record set: amber border and numbers (no extra badge, so the field keeps its width). */
+  highlight?: boolean;
   onChange: (v: number | null) => void;
 }) {
   const [text, setText] = useState<string>(value != null ? String(value) : "");
@@ -443,12 +519,18 @@ function Stepper({
   };
 
   return (
-    <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-line bg-black/30">
-      <button className="px-2 py-2 text-slate-500 hover:bg-white/5 active:bg-white/10" onClick={() => bump(-1)} aria-label={`Decrease ${suffix}`}>
+    <div
+      className={`flex min-w-0 flex-1 items-center overflow-hidden rounded-lg border bg-black/30 ${
+        highlight ? "border-amber-400/70" : "border-line"
+      }`}
+    >
+      <button className="px-2 py-2 text-stone-500 hover:bg-white/5 active:bg-white/10" onClick={() => bump(-1)} aria-label={`Decrease ${suffix}`}>
         −
       </button>
       <input
-        className="w-full min-w-0 bg-transparent text-center text-sm font-semibold text-white outline-none placeholder:text-slate-600"
+        className={`w-full min-w-0 bg-transparent text-center text-sm font-semibold outline-none placeholder:text-stone-600 ${
+          highlight ? "text-amber-300" : "text-white"
+        }`}
         inputMode="decimal"
         value={text}
         placeholder={ghost ?? ""}
@@ -462,7 +544,7 @@ function Stepper({
           commit(e.target.value);
         }}
       />
-      <button className="px-2 py-2 text-slate-500 hover:bg-white/5 active:bg-white/10" onClick={() => bump(1)} aria-label={`Increase ${suffix}`}>
+      <button className="px-2 py-2 text-stone-500 hover:bg-white/5 active:bg-white/10" onClick={() => bump(1)} aria-label={`Increase ${suffix}`}>
         +
       </button>
     </div>
@@ -490,15 +572,14 @@ function AddExerciseModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2 border-b border-line px-4 py-3">
-          <Search className="h-4 w-4 text-slate-500" />
+          <Search className="h-4 w-4 text-stone-500" />
           <input
-            autoFocus
-            className="flex-1 bg-transparent text-sm text-white outline-none placeholder:text-slate-600"
+            className="flex-1 bg-transparent text-sm text-white outline-none placeholder:text-stone-600"
             placeholder="Search exercises…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
-          <button className="rounded-lg p-1.5 text-slate-500 hover:bg-white/10" onClick={onClose} aria-label="Close">
+          <button className="rounded-lg p-1.5 text-stone-500 hover:bg-white/10" onClick={onClose} aria-label="Close">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -508,15 +589,15 @@ function AddExerciseModal({
             if (!list.length) return null;
             return (
               <div key={g} className="mb-2">
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-600">{g}</div>
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-600">{g}</div>
                 {list.map((e) => (
                   <button
                     key={e.id}
-                    className="flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm text-slate-200 hover:bg-white/5"
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm text-stone-200 hover:bg-white/5"
                     onClick={() => onPick(e.id)}
                   >
                     {e.name}
-                    <span className="text-[11px] text-slate-600">
+                    <span className="text-[11px] text-stone-600">
                       {e.warmup_slots} WU · {e.working_sets} sets
                     </span>
                   </button>
@@ -524,7 +605,7 @@ function AddExerciseModal({
               </div>
             );
           })}
-          {!filtered.length && <div className="p-4 text-center text-sm text-slate-600">No matches.</div>}
+          {!filtered.length && <div className="p-4 text-center text-sm text-stone-600">No matches.</div>}
         </div>
       </div>
     </div>

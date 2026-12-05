@@ -42,7 +42,7 @@ export default function History() {
   if (!sessions.length)
     return (
       <div className="card p-8 text-center">
-        <p className="text-sm text-slate-400">No workouts logged yet.</p>
+        <p className="text-sm text-stone-400">No workouts logged yet.</p>
         <Link className="btn-primary mt-4" to="/log">
           Start your first workout
         </Link>
@@ -53,22 +53,22 @@ export default function History() {
     <div className="space-y-5">
       <header>
         <h1 className="text-xl font-bold text-white">History</h1>
-        <p className="text-sm text-slate-500">{sessions.length} sessions logged</p>
+        <p className="text-sm text-stone-500">{sessions.length} sessions logged</p>
       </header>
 
       {byMonth.map(([month, list]) => (
         <section key={month}>
-          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">{month}</h2>
+          <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-stone-500">{month}</h2>
           <div className="space-y-2">
             {list.map((s) => (
               <Link
                 key={s.date}
                 to={`/history/${s.date}`}
-                className="card flex items-center gap-3 px-4 py-3 transition hover:border-emerald-500/40"
+                className="card flex items-center gap-3 px-4 py-3 transition hover:border-amber-500/40"
               >
                 <div className="w-14 shrink-0 text-center">
                   <div className="text-lg font-bold leading-none text-white">{new Date(s.date + "T00:00:00").getDate()}</div>
-                  <div className="text-[10px] uppercase text-slate-500">{fmtDate(s.date, { weekday: "short" })}</div>
+                  <div className="text-[10px] uppercase text-stone-500">{fmtDate(s.date, { weekday: "short" })}</div>
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap gap-1">
@@ -78,11 +78,11 @@ export default function History() {
                       </span>
                     ))}
                   </div>
-                  <div className="mt-1 text-xs text-slate-500">
+                  <div className="mt-1 text-xs text-stone-500">
                     {s.items.length} exercises · {workingSetCount(s)} sets · {fmtKg(totalVolume(s))}
                   </div>
                 </div>
-                <ChevronRight className="h-4 w-4 shrink-0 text-slate-600" />
+                <ChevronRight className="h-4 w-4 shrink-0 text-stone-600" />
               </Link>
             ))}
           </div>
@@ -105,7 +105,7 @@ export function SessionDetail() {
   if (!session)
     return (
       <div className="card p-8 text-center">
-        <p className="text-sm text-slate-400">Session not found.</p>
+        <p className="text-sm text-stone-400">Session not found.</p>
         <Link className="btn-ghost mt-4" to="/history">
           Back to history
         </Link>
@@ -118,11 +118,11 @@ export function SessionDetail() {
     <div className="space-y-4">
       <header className="flex items-start justify-between gap-3">
         <div>
-          <Link to="/history" className="text-xs text-slate-500 hover:text-slate-300">
+          <Link to="/history" className="text-xs text-stone-500 hover:text-stone-300">
             ← History
           </Link>
           <h1 className="text-xl font-bold text-white">{fmtDate(date, { weekday: "long" })}</h1>
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-stone-500">
             {fmtDate(date, { day: "numeric", month: "long", year: "numeric" })}
             {tpl ? ` · ${tpl.name}` : ""} · {fmtKg(totalVolume(session))} · {workingSetCount(session)} sets
           </p>
@@ -153,6 +153,8 @@ export function SessionDetail() {
           const ex = exMap.get(item.exercise_id);
           if (!ex) return null;
           const vol = sessionVolume(item);
+          // Sets that were actually filled in; working sets are numbered from S1, warm-ups don't count.
+          const shown = item.sets.filter((s) => s.reps != null || s.weight != null);
           const top = item.sets
             .filter((s) => !s.warmup && s.reps != null && s.weight != null)
             .map((s) => ({ s, e: estimate1RM(ex.formula, s.weight!, s.reps!) }))
@@ -164,12 +166,12 @@ export function SessionDetail() {
                   <h3 className="text-sm font-semibold text-white">{ex.name}</h3>
                   <span className={`chip ${GROUP_COLORS[ex.group]}`}>{ex.group}</span>
                 </div>
-                <div className="text-[11px] text-slate-500">
+                <div className="text-[11px] text-stone-500">
                   {fmtKg(vol)}
                   {top && (
                     <>
                       {" · top "}
-                      <span className="text-emerald-400">
+                      <span className="text-amber-400">
                         {top.s.weight}×{top.s.reps} → {Math.round(top.e ?? 0)}
                       </span>
                     </>
@@ -177,19 +179,17 @@ export function SessionDetail() {
                 </div>
               </div>
               <div className="grid gap-x-4 gap-y-1 px-4 py-2.5 sm:grid-cols-2">
-                {item.sets
-                  .filter((s) => s.reps != null || s.weight != null)
-                  .map((s, j) => {
+                {shown.map((s, j) => {
                     const e = !s.warmup && s.reps != null && s.weight != null ? estimate1RM(ex.formula, s.weight, s.reps) : null;
                     return (
                       <div key={j} className="flex items-center gap-2 text-sm">
-                        <span className="w-9 text-[10px] font-semibold uppercase text-slate-600">
-                          {s.warmup ? "WU" : `S${j}`}
+                        <span className="w-9 text-[10px] font-semibold uppercase text-stone-600">
+                          {s.warmup ? "WU" : `S${shown.slice(0, j).filter((x) => !x.warmup).length + 1}`}
                         </span>
-                        <span className="tabular-nums text-slate-300">
+                        <span className="tabular-nums text-stone-300">
                           {s.weight ?? "—"} kg × {s.reps ?? "—"}
                         </span>
-                        {e != null && <span className="ml-auto text-[11px] tabular-nums text-slate-600">{Math.round(e)}</span>}
+                        {e != null && <span className="ml-auto text-[11px] tabular-nums text-stone-600">{Math.round(e)}</span>}
                       </div>
                     );
                   })}

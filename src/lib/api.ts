@@ -1,7 +1,17 @@
 /** Thin JSON API client. 401s bubble up as AuthError so the app can show sign-in. */
 
-import type { AccountInfo, AuthInfo, Bootstrap, Exercise, ImportSummary, OdStatus, Session, SyncResult, WhoAmI } from "./types";
+import type { AccountInfo, AuthInfo, Bootstrap, Exercise, ImportSummary, Session, WhoAmI } from "./types";
 import type { WorkbookImport } from "./workbook";
+
+/** The link couldn't be turned into a workbook; `detail` lists what each download attempt answered. */
+export class WorkbookLinkError extends Error {
+  constructor(
+    message: string,
+    public detail: string[],
+  ) {
+    super(message);
+  }
+}
 
 export class AuthError extends Error {
   constructor() {
@@ -83,6 +93,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
+  /**
+   * Ask the server to post the rest timer's alerts as notifications (a local
+   * Termux server can; Netlify can't). `alerts: true` means it will.
+   */
+  scheduleRestAlerts: (seconds: number) =>
+    req<{ alerts: boolean }>("/api/rest-timer", { method: "POST", body: JSON.stringify({ seconds }) }),
+  cancelRestAlerts: () => req<{ alerts: boolean }>("/api/rest-timer", { method: "DELETE" }),
+  changeUsername: (newUsername: string, password: string) =>
+    req<{ ok: true; user: WhoAmI }>("/api/account/username", {
+      method: "POST",
+      body: JSON.stringify({ newUsername, password }),
+    }),
   deleteAccount: (password: string) =>
     req<{ ok: true }>("/api/account", { method: "DELETE", body: JSON.stringify({ password }) }),
 
@@ -135,9 +157,28 @@ export const api = {
     return req<ImportSummary & { ok: true }>("/api/import", { method: "POST", body: payload });
   },
 
-  onedriveStatus: () => req<OdStatus>("/api/onedrive/status"),
-  onedriveConnect: (shareUrl: string) =>
-    req<{ url: string }>("/api/onedrive/connect", { method: "POST", body: JSON.stringify({ shareUrl }) }),
-  onedriveDisconnect: () => req<{ ok: true }>("/api/onedrive/disconnect", { method: "POST" }),
-  onedriveSync: () => req<SyncResult>("/api/onedrive/sync", { method: "POST" }),
+  /**
+   * Download a workbook from a pasted OneDrive/SharePoint share link. The server
+   * fetches it (the browser can't, for lack of CORS) and returns the raw .xlsx.
+   */
+  fetchWorkbook: async (url: string): Promise<File> => {
+    const res = await fetch("/api/fetch-workbook", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+    if (res.status === 401) throw new AuthError();
+    if (!res.ok) {
+      const data = (await res.json().catch(() => null)) as { error?: string; detail?: string[] } | null;
+      throw new WorkbookLinkError(data?.error ?? `Couldn't fetch the workbook (HTTP ${res.status}).`, data?.detail ?? []);
+    }
+    const header = res.headers.get("X-Filename");
+    let name = "workbook.xlsx";
+    try {
+      if (header) name = decodeURIComponent(header);
+    } catch {
+      /* keep the default */
+    }
+    return new File([await res.blob()], name);
+  },
 };

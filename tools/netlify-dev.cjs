@@ -2,12 +2,15 @@
  * Run the Netlify stack locally: `dist/` served statically with an SPA
  * fallback, and `/api/*` handled by the real bundled function.
  *
- * Credentials come from `.env` (`APP_USERS`, `SESSION_SECRET`); real
- * environment variables win over the file. Storage uses the per-account
- * `.data/state-<user>.json` fallback (no Blobs credentials needed), so this is
- * a faithful preview of everything except Netlify Blobs itself.
+ * Credentials come from `.env` (`SESSION_SECRET`, and `APP_USERS` if you want
+ * accounts defined in the file); real environment variables win over the file.
+ * Storage uses the per-account `.data/state_<user>.json` fallback (no Blobs
+ * credentials needed). Accounts created or changed in the app (sign-up,
+ * username, password) are kept in `.data/accounts.json`, so everything in
+ * Settings works without Netlify Database.
  *
  *   npm run dev:netlify        -> http://localhost:8899
+ *   HOST=0.0.0.0 npm run dev:netlify   -> also reachable from other devices on the network
  *
  * Run `npm run build` first.
  */
@@ -60,18 +63,45 @@ async function main() {
     console.error("dist/index.html is missing — run `npm run build` first.");
     process.exit(1);
   }
-  if (!process.env.APP_USERS || !process.env.SESSION_SECRET) {
-    console.error("No sign-in accounts configured. Copy .env.example to .env and fill it in, e.g.");
-    console.error("  APP_USERS=paketic:my-password");
+  if (!process.env.SESSION_SECRET) {
+    console.error("SESSION_SECRET is not set. Copy .env.example to .env and fill it in, e.g.");
     console.error("  SESSION_SECRET=$(openssl rand -hex 32)");
+    console.error("  APP_USERS=paketic:my-password     (optional: you can also create accounts in the app)");
     process.exit(1);
+  }
+  // Always the same folder, wherever the server was started from (a different folder would
+  // look like an empty account that starts over from the built-in history).
+  if (!process.env.DATA_DIR) process.env.DATA_DIR = require("node:path").join(ROOT, ".data");
+  console.log(`data folder: ${process.env.DATA_DIR} (daily backups in backups/)`);
+
+  // Local runs keep app-created accounts in a file (see netlify/lib/accounts.ts).
+  if (process.env.LOCAL_ACCOUNTS === undefined) process.env.LOCAL_ACCOUNTS = "1";
+
+  // Rest-timer alerts as Android notifications, when Termux:API is installed
+  // (see netlify/lib/restAlerts.ts). REST_ALERTS=off turns them off.
+  if (process.env.REST_ALERTS === undefined) {
+    let found = false;
+    try {
+      require("node:child_process").execFileSync("sh", ["-c", "command -v termux-notification"], { stdio: "ignore" });
+      found = true;
+    } catch {
+      /* not in Termux, or Termux:API not installed */
+    }
+    process.env.REST_ALERTS = found ? "termux" : "off";
+    console.log(
+      found
+        ? "rest alerts: Termux notifications (works with the screen off, doesn't pause music)"
+        : "rest alerts: off — the page beeps itself while it is open. For notifications, install Termux:API (see README)",
+    );
   }
 
   const usernames = (process.env.APP_USERS || "")
     .split(/[,;\n\r]+/)
     .map((entry) => entry.split(":")[0].trim().toLowerCase())
     .filter(Boolean);
-  console.log(`accounts: ${usernames.join(", ") || "(none parsed — check the APP_USERS format)"}`);
+  console.log(
+    `accounts from APP_USERS: ${usernames.join(", ") || "(none — create one with “Create an account” on the sign-in screen)"}`,
+  );
 
   await esbuild.build({
     entryPoints: [path.join(ROOT, "netlify", "functions", "api.ts")],
@@ -141,8 +171,9 @@ async function main() {
     process.exit(1);
   });
 
-  server.listen(PORT, "127.0.0.1", () => {
-    console.log(`listening on http://localhost:${PORT}`);
+  const HOST = process.env.HOST || "127.0.0.1";
+  server.listen(PORT, HOST, () => {
+    console.log(`listening on http://localhost:${PORT}${HOST === "127.0.0.1" ? "" : ` (host ${HOST})`}`);
   });
 }
 

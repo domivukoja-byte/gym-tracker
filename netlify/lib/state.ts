@@ -173,12 +173,28 @@ function fromSeed(withHistory: boolean): AppState {
 /** Each account owns one document — its name is part of the key, never a client input. */
 export const stateKey = (user: string): string => `state:${user}`;
 
-/** Seeds the account's document on first use, then returns whatever is stored. */
+/**
+ * Seeds the account's document on first use, then returns whatever is stored.
+ * An existing document is never replaced: if it can't be read, `readDoc` throws
+ * and the request fails, rather than starting over from the built-in data.
+ */
 export async function loadState(user: string): Promise<AppState> {
   const key = stateKey(user);
   const doc = await readDoc<AppState>(key);
-  if (doc && doc.seeded) return doc;
-  const fresh = fromSeed(user === ownerUsername());
+  if (doc) {
+    if (!Array.isArray(doc.sessions) || !Array.isArray(doc.exercises) || !Array.isArray(doc.templates))
+      throw new Error(`${key} is not a valid workout document; refusing to overwrite it`);
+    // The day plans are "Push day", "Pull day" and (formerly just) "Legs": make them match.
+    let renamed = false;
+    for (const t of doc.templates)
+      if (t.id === "legs-day" && t.name === "Legs") {
+        t.name = "Legs day";
+        renamed = true;
+      }
+    if (renamed) await writeDoc(key, doc);
+    return doc;
+  }
+  const fresh = fromSeed(user === (await ownerUsername()));
   await writeDoc(key, fresh);
   return fresh;
 }

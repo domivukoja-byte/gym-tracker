@@ -92,6 +92,9 @@ async function main() {
   });
   fs.rmSync(dataFile(OWNER), { force: true });
   fs.rmSync(dataFile(OTHER), { force: true });
+  for (const f of ["accounts.json", "account-renames.json", "state_newbie.json", "state_newer.json", "state_dominik.json", "state_dom.json"])
+    fs.rmSync(path.join(ROOT, ".data", f), { force: true });
+  delete process.env.LOCAL_ACCOUNTS;
 
   process.env.APP_USERS = `${OWNER}:${OWNER_PASSWORD},${OTHER}:${OTHER_PASSWORD}`;
   process.env.SESSION_SECRET = SECRET;
@@ -122,7 +125,9 @@ async function main() {
     ["DELETE", "/api/sessions/2026-10-13"],
     ["POST", "/api/exercises"],
     ["POST", "/api/import"],
-    ["GET", "/api/onedrive/status"],
+    ["POST", "/api/fetch-workbook"],
+    ["POST", "/api/rest-timer"],
+    ["DELETE", "/api/rest-timer"],
   ]) {
     const res = await call(req(method, p, { body: method === "PUT" ? { items: [] } : undefined }));
     assert.equal(res.status, 401, `${method} ${p} should be 401`);
@@ -208,7 +213,7 @@ async function main() {
     assert.deepEqual(body.exercises, seedFile.exercises.map(wantExercise), "exercises match the seed file");
     assert.deepEqual(body.templates, seedFile.templates, "day plans match the seed file");
     assert.deepEqual(body.sessions, seedFile.sessions.map(wantSession), "sessions match the seed file");
-    assert.deepEqual(body.onedrive, { connected: false });
+    assert.equal(body.onedrive, undefined, "the OneDrive sync is gone from bootstrap");
     assert.deepEqual(body.user, { username: OWNER, owner: true }, "bootstrap names the signed-in account");
     const bench = body.exercises.find((e) => e.id === "bench");
     assert.deepEqual(bench, {
@@ -278,18 +283,16 @@ async function main() {
     check(`accounts are isolated: ${OTHER} shares the catalogue and day plans but not the history`);
   }
 
-  // 8. OneDrive reports itself as not enabled (parked, as the UI expects).
+  // 8. Importing from a pasted share link: the endpoint vets the link before it fetches anything.
   {
-    const { res, body } = await jsonAfter(await call(req("GET", "/api/onedrive/status")));
-    assert.equal(res.status, 200);
-    assert.equal(body.configured, false);
-    assert.equal(body.connected, false);
-    const sync = await jsonAfter(await call(req("POST", "/api/onedrive/sync")));
-    assert.equal(sync.res.status, 200);
-    assert.equal(sync.body.connected, false);
-    const connect = await call(req("POST", "/api/onedrive/connect", { body: { shareUrl: "https://x/y" } }));
-    assert.equal(connect.status, 501);
-    check("OneDrive endpoints report sync as not enabled");
+    for (const bad of ["", "not a url", "http://1drv.ms/abc", "https://evil.example.com/x.xlsx", "https://127.0.0.1/x.xlsx", "https://user:pw@1drv.ms/x", "https://onedrive.live.com:8443/x"]) {
+      const { res, body } = await jsonAfter(await call(req("POST", "/api/fetch-workbook", { body: { url: bad } })));
+      assert.equal(res.status, 400, `${JSON.stringify(bad)} is refused`);
+      assert.ok(typeof body.error === "string" && body.error.length > 0);
+    }
+    assert.equal((await call(req("POST", "/api/fetch-workbook", { body: "{" }))).status, 400);
+    assert.equal((await call(req("GET", "/api/onedrive/status"))).status, 404, "the sync endpoints are gone");
+    check("fetch-workbook refuses empty, non-https, credentialed, odd-port and non-Microsoft links");
   }
 
   // 9. Save a workout, read it back exactly, then delete it.
@@ -668,7 +671,7 @@ async function main() {
     const session = (res.headers.get("set-cookie") ?? "").split(";")[0];
     const acct = await jsonAfter(await call(req("GET", "/api/account", { cookie: session })));
     assert.equal(acct.res.status, 200);
-    assert.deepEqual(acct.body, { username: OTHER, owner: false, canChangePassword: false, canDelete: false });
+    assert.deepEqual(acct.body, { username: OTHER, owner: false, canChangePassword: false, canChangeUsername: false, canDelete: false });
 
     const wrong = await call(
       req("POST", "/api/account/password", {
@@ -686,6 +689,10 @@ async function main() {
     assert.equal(noDb.status, 503);
     const del = await call(req("DELETE", "/api/account", { cookie: session, body: { password: OTHER_PASSWORD } }));
     assert.equal(del.status, 503);
+    const noRename = await call(
+      req("POST", "/api/account/username", { cookie: session, body: { newUsername: "renamed", password: OTHER_PASSWORD } }),
+    );
+    assert.equal(noRename.status, 503, "renaming needs somewhere to store the account");
     assert.ok(fs.existsSync(dataFile(OTHER)), "nothing deleted");
     assert.equal((await call(req("POST", "/api/account/password", { cookie: "", body: {} }))).status, 401);
     check("without a database, sign-up is off and password change / deletion answer 503 after checking the password");
@@ -713,13 +720,490 @@ async function main() {
     check("database passwords are salted PBKDF2 hashes that verify only the right password");
   }
 
+  // 21. Remote workbook download (a fake SharePoint — no network in tests).
+  {
+    const remoteOut = path.join(ROOT, ".tmp", "remote.mjs");
+    await esbuild.build({
+      entryPoints: [path.join(ROOT, "netlify", "lib", "remoteWorkbook.ts")],
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      outfile: remoteOut,
+      logLevel: "warning",
+    });
+    const remote = await import(pathToFileURL(remoteOut).href);
+    const HOST = "ferhr-my.sharepoint.com";
+    const TOKEN = "IQB4EuO0zYMBTJT8lOjJpsFfATdb6UYPMR58foD6Wt1ajn0";
+    const SHARE = `https://${HOST}/:x:/g/personal/dv54717_fer_hr/${TOKEN}`; // an "Anyone" link, no ?e=
+    const xlsx = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4, 5]);
+    const zip = (name) => new Response(xlsx, { status: 200, headers: name ? { "content-disposition": `attachment; filename="${name}"` } : {} });
+    const html = (cookies = []) => {
+      const h = new Headers({ "content-type": "text/html" });
+      for (const c of cookies) h.append("set-cookie", c);
+      return new Response("<html>viewer</html>", { status: 200, headers: h });
+    };
+    const redirect = (location, cookies = []) => {
+      const h = new Headers({ location });
+      for (const c of cookies) h.append("set-cookie", c);
+      return new Response(null, { status: 302, headers: h });
+    };
+    const forbidden = () => new Response("<html>denied</html>", { status: 403, headers: { "content-type": "text/html" } });
+    const DL = `https://${HOST}/personal/dv54717_fer_hr/_layouts/15/download.aspx`;
+    // Wraps a handler so tests can see every request, including the cookies sent with it.
+    const spy = (handler) => {
+      const calls = [];
+      const fetchImpl = async (input, init) => {
+        const url = new URL(String(input));
+        calls.push({ url, cookie: init?.headers?.Cookie, ua: init?.headers?.["User-Agent"] });
+        return handler(url, init?.headers?.Cookie ?? "");
+      };
+      return { fetchImpl, calls };
+    };
+    const hasCookie = (cookie) => /FedAuth=abc/.test(cookie) && /rtFa=xyz/.test(cookie);
+
+    // --- vetting and addresses
+    assert.equal(remote.hostAllowed("1drv.ms"), true);
+    assert.equal(remote.hostAllowed(HOST), true);
+    assert.equal(remote.hostAllowed("onedrive.live.com"), true);
+    assert.equal(remote.hostAllowed("evilsharepoint.com"), false, "suffix match needs the dot");
+    assert.equal(remote.hostAllowed("sharepoint.com.evil.io"), false);
+    assert.equal(remote.parseShareLink("http://1drv.ms/x"), null);
+    assert.equal(remote.withDownload(remote.parseShareLink(SHARE)).searchParams.get("download"), "1");
+    assert.equal(remote.withDownload(remote.parseShareLink(SHARE + "?e=dgr5Ul")).searchParams.get("e"), "dgr5Ul", "existing parameters are kept");
+    assert.match(remote.sharesApi(remote.parseShareLink(SHARE), "driveitem"), /^https:\/\/ferhr-my\.sharepoint\.com\/_api\/v2\.0\/shares\/u![A-Za-z0-9_-]+\/driveitem$/);
+    assert.match(remote.sharesApi(remote.parseShareLink("https://1drv.ms/x/s!abc"), "driveitem/content"), /^https:\/\/api\.onedrive\.com\/v1\.0\/shares\/u![A-Za-z0-9_-]+\/root\/content$/);
+
+    // --- 1. the usual SharePoint flow: the link redirects, setting cookies; the download address only works WITH them
+    let t = spy((url, cookie) => {
+      if (url.pathname.startsWith("/:x:/g/") && url.searchParams.get("download") === "1")
+        return redirect(`${DL}?UniqueId=GUID&Translate=false&tempauth=SECRETTOKEN`, ["FedAuth=abc; path=/; secure; HttpOnly", "rtFa=xyz; path=/"]);
+      if (url.pathname.endsWith("/download.aspx")) return hasCookie(cookie) ? zip("Gym.xlsx") : forbidden();
+      return new Response("nope", { status: 404 });
+    });
+    let got = await remote.downloadWorkbook(SHARE, t.fetchImpl);
+    assert.equal(got.ok, true, "cookies from the first answer are sent with the next request");
+    assert.equal(got.filename, "Gym.xlsx");
+    assert.deepEqual([...got.bytes], [...xlsx]);
+    assert.equal(t.calls.length, 2);
+    assert.ok(hasCookie(t.calls[1].cookie), "the download request carried both cookies");
+    assert.ok(/Chrome/.test(t.calls[0].ua), "asks like a browser");
+    check("a SharePoint share link downloads when the redirect hands out cookies the file address needs");
+
+    // --- 2. the link only ever leads to a viewer page; the file address is rebuilt from the page's document id
+    t = spy((url, cookie) => {
+      if (url.pathname.startsWith("/:x:/g/") && url.searchParams.get("download") === "1") return html(); // no redirect to a file
+      if (url.pathname.startsWith("/:x:/g/"))
+        return redirect(`https://${HOST}/personal/dv54717_fer_hr/_layouts/15/Doc.aspx?sourcedoc=%7BABC-123%7D&file=Gym.xlsx&action=default`, ["FedAuth=abc; path=/", "rtFa=xyz; path=/"]);
+      if (url.pathname.endsWith("/Doc.aspx")) return html(["rtFa=xyz; path=/"]);
+      if (url.pathname.endsWith("/download.aspx") && url.searchParams.get("UniqueId") === "ABC-123") return hasCookie(cookie) ? zip("Gym.xlsx") : forbidden();
+      return new Response("nope", { status: 404 });
+    });
+    got = await remote.downloadWorkbook(SHARE, t.fetchImpl);
+    assert.equal(got.ok, true, "falls back to the viewer page and its document id");
+    assert.ok(t.calls.some((c) => c.url.pathname.endsWith("/download.aspx") && c.url.searchParams.get("UniqueId") === "ABC-123"));
+    check("when the link only opens a viewer page, the direct download address is rebuilt from it");
+
+    // --- 3. the sharing API hands back a ready-made download address
+    t = spy((url) => {
+      if (url.pathname.includes("/_api/v2.0/shares/") && url.pathname.endsWith("/driveitem"))
+        return new Response(JSON.stringify({ name: "Gym.xlsx", "@content.downloadUrl": `${DL}?UniqueId=G2&tempauth=T2` }), { status: 200, headers: { "content-type": "application/json" } });
+      if (url.pathname.endsWith("/download.aspx")) return zip("Gym.xlsx");
+      return html();
+    });
+    got = await remote.downloadWorkbook(SHARE, t.fetchImpl);
+    assert.equal(got.ok, true);
+    check("the sharing API's download address works too");
+
+    // --- 4. redirects are followed, but only between allowed hosts
+    let evilHit = false;
+    got = await remote.downloadWorkbook(SHARE, async (url) => {
+      if (String(url).startsWith("https://evil.example.com")) evilHit = true;
+      return redirect("https://evil.example.com/steal");
+    });
+    assert.equal(evilHit, false, "a redirect off Microsoft's hosts is never followed");
+    assert.equal(got.ok, false);
+
+    // --- 5. a private link (sign-in required) is explained, with the trail
+    t = spy(() => redirect("https://login.microsoftonline.com/common/oauth2/authorize?client_id=SECRET"));
+    got = await remote.downloadWorkbook(SHARE, t.fetchImpl);
+    assert.equal(got.ok, false);
+    assert.equal(got.status, 422);
+    assert.match(got.error, /sign-in/);
+    assert.match(got.error, /private window/, "tells how to check the link");
+    assert.ok(got.detail.some((line) => line.includes("login.microsoftonline.com")), "the trail shows where it was sent");
+    t = spy(() => forbidden());
+    got = await remote.downloadWorkbook(SHARE, t.fetchImpl);
+    assert.match(got.error, /sign-in/, "a 403 is treated the same way");
+    check("a link that needs a Microsoft sign-in is explained and the failed steps are listed");
+
+    // --- 6. the trail never contains secrets
+    t = spy((url) => (url.searchParams.get("download") ? redirect(`${DL}?UniqueId=G&tempauth=SECRETTOKEN`) : html()));
+    got = await remote.downloadWorkbook(SHARE + "?e=PRIVATE", t.fetchImpl);
+    const trail = JSON.stringify(got.detail);
+    assert.ok(!trail.includes("SECRETTOKEN") && !trail.includes("PRIVATE") && !trail.includes(TOKEN), "no query strings or full link tokens in the trail");
+    assert.ok(got.detail.some((line) => line.startsWith(`GET ${HOST}/:x:/g/personal/dv54717_fer_hr/IQB4…`)), "but it does say which address was asked");
+    check("the troubleshooting trail leaves out tokens and query strings");
+
+    // --- 7. other ways it can go wrong
+    got = await remote.downloadWorkbook(SHARE, async () => html());
+    assert.equal(got.ok, false);
+    assert.equal(got.status, 422);
+    got = await remote.downloadWorkbook(SHARE, async () => new Response(xlsx, { status: 200, headers: { "content-length": String(30 * 1024 * 1024) } }));
+    assert.equal(got.ok, false);
+    assert.equal(got.status, 413);
+    got = await remote.downloadWorkbook(SHARE, async () => {
+      throw new Error("offline");
+    });
+    assert.equal(got.ok, false, "network errors become a clean failure");
+    assert.ok(got.detail.length > 0);
+    got = await remote.downloadWorkbook(SHARE, async () => zip());
+    assert.equal(got.filename, "workbook.xlsx", "a safe default name when the server gives none");
+    got = await remote.downloadWorkbook("https://example.com/a.xlsx", async () => zip());
+    assert.equal(got.status, 400);
+    check("pages that aren't workbooks, oversize files, network errors and foreign links all end cleanly");
+  }
+
+  // 22. Local accounts: sign up, rename, change password, delete — no database needed.
+  {
+    process.env.LOCAL_ACCOUNTS = "1";
+    const cookieOf = (res) => (res.headers.get("set-cookie") ?? "").split(";")[0];
+    const login = (username, password, ip) =>
+      call(req("POST", "/api/login", { body: { username, password }, auth: false }), ip);
+    const sessionAfter = async (path_, init, ip) => {
+      const { res, body } = await jsonAfter(await call(req(init.method ?? "GET", path_, init), ip));
+      return { res, body };
+    };
+
+    const auth = await jsonAfter(await call(req("GET", "/api/auth", { auth: false })));
+    assert.equal(auth.body.registration, true, "sign-up is on for a local run");
+
+    // Sign up and use the account.
+    const reg = await jsonAfter(
+      await call(req("POST", "/api/register", { auth: false, body: { username: "Newbie", password: "long-enough-pw" } }), "10.1.0.1"),
+    );
+    assert.equal(reg.res.status, 201);
+    assert.deepEqual(reg.body.user, { username: "newbie", owner: false });
+    let newbie = cookieOf(reg.res);
+    assert.ok(fs.existsSync(path.join(ROOT, ".data", "accounts.json")), "accounts are written to .data/accounts.json");
+    assert.ok(!fs.readFileSync(path.join(ROOT, ".data", "accounts.json"), "utf8").includes("long-enough-pw"), "only a hash is stored");
+    const put = await call(
+      req("PUT", "/api/sessions/2026-10-14", {
+        cookie: newbie,
+        body: { items: [{ exercise_id: "squat", sets: [{ warmup: false, reps: 5, weight: 100 }] }] },
+      }),
+    );
+    assert.equal(put.status, 200);
+    let info = await jsonAfter(await call(req("GET", "/api/account", { cookie: newbie })));
+    assert.deepEqual(info.body, { username: "newbie", owner: false, canChangePassword: true, canChangeUsername: true, canDelete: true });
+    check("local sign-up creates a working account; only a hash is stored");
+
+    // Change username: validation first.
+    const rename = async (cookie_, newUsername, password, ip = "10.1.0.2") =>
+      jsonAfter(await call(req("POST", "/api/account/username", { cookie: cookie_, body: { newUsername, password } }), ip));
+    assert.equal((await rename(newbie, "newer", "wrong-password")).res.status, 403, "password is checked first");
+    assert.equal((await rename(newbie, "Bad Name!", "long-enough-pw")).res.status, 400);
+    assert.equal((await rename(newbie, "newbie", "long-enough-pw")).res.status, 400, "same name");
+    assert.equal((await rename(newbie, OTHER, "long-enough-pw")).res.status, 409, "an APP_USERS name is taken");
+    assert.equal((await rename(newbie, "", "long-enough-pw")).res.status, 400);
+    assert.equal((await call(req("POST", "/api/account/username", { cookie: "", body: {} }))).status, 401);
+
+    // ...then the move: data, cookie, old name.
+    const moved = await rename(newbie, "NEWER", "long-enough-pw");
+    assert.equal(moved.res.status, 200);
+    assert.deepEqual(moved.body.user, { username: "newer", owner: false });
+    const oldCookie = newbie;
+    newbie = cookieOf(moved.res);
+    assert.notEqual(newbie, oldCookie);
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: oldCookie }))).status, 401, "the old session is signed out");
+    const boot = await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: newbie })));
+    assert.equal(boot.body.user.username, "newer");
+    assert.ok(boot.body.sessions.some((x) => x.date === "2026-10-14"), "the workouts moved with the account");
+    assert.ok(fs.existsSync(dataFile("newer")) && !fs.existsSync(dataFile("newbie")), "state moved to the new name");
+    assert.equal((await login("newbie", "long-enough-pw", "10.1.0.3")).status, 401, "old name no longer signs in");
+    assert.equal((await login("newer", "long-enough-pw", "10.1.0.3")).status, 200);
+    check("changing username moves the account and its workouts, signs out other devices, frees nothing it shouldn't");
+
+    // Change password on the renamed account.
+    const pw = await call(
+      req("POST", "/api/account/password", { cookie: newbie, body: { currentPassword: "long-enough-pw", newPassword: "a-fresh-password" } }),
+    );
+    assert.equal(pw.status, 200);
+    newbie = cookieOf(pw); // a password change re-issues this device's cookie
+    assert.equal((await login("newer", "long-enough-pw", "10.1.0.4")).status, 401);
+    assert.equal((await login("newer", "a-fresh-password", "10.1.0.4")).status, 200);
+    check("local password change takes effect immediately");
+
+    // The APP_USERS owner can be renamed too; the old env name stops working and the history stays.
+    const ownerLogin = await login(OWNER, OWNER_PASSWORD, "10.1.0.5");
+    assert.equal(ownerLogin.status, 200);
+    let ownerCookie = cookieOf(ownerLogin);
+    const ownerBefore = await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: ownerCookie })));
+    const history = ownerBefore.body.sessions.length;
+    assert.ok(history >= seededSessions, "the owner has the seeded history");
+    assert.equal((await rename(ownerCookie, "newer", OWNER_PASSWORD, "10.1.0.6")).res.status, 409, "can't take another account's name");
+    const ownerMoved = await rename(ownerCookie, "dominik", OWNER_PASSWORD, "10.1.0.6");
+    assert.equal(ownerMoved.res.status, 200);
+    assert.deepEqual(ownerMoved.body.user, { username: "dominik", owner: true }, "owner status follows the rename");
+    ownerCookie = cookieOf(ownerMoved.res);
+    const ownerAfter = await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: ownerCookie })));
+    assert.equal(ownerAfter.body.sessions.length, history, "no history lost");
+    assert.equal((await login(OWNER, OWNER_PASSWORD, "10.1.0.7")).status, 401, "the old APP_USERS name is retired");
+    assert.equal((await login("dominik", OWNER_PASSWORD, "10.1.0.7")).status, 200, "same password, new name");
+    info = await jsonAfter(await call(req("GET", "/api/account", { cookie: ownerCookie })));
+    assert.equal(info.body.canDelete, false, "an APP_USERS account stays undeletable, even renamed");
+    const noDelete = await call(req("DELETE", "/api/account", { cookie: ownerCookie, body: { password: OWNER_PASSWORD } }));
+    assert.equal(noDelete.status, 409);
+    // Rename again: the chain keeps working and the owner flag follows.
+    const again = await rename(ownerCookie, "dom", OWNER_PASSWORD, "10.1.0.8");
+    assert.equal(again.res.status, 200);
+    assert.deepEqual(again.body.user, { username: "dom", owner: true });
+    assert.equal((await login("dominik", OWNER_PASSWORD, "10.1.0.9")).status, 401);
+    assert.equal((await login("dom", OWNER_PASSWORD, "10.1.0.9")).status, 200);
+    check("renaming an APP_USERS account retires the old name, keeps the history and the owner flag, and chains");
+
+    // Anyone may take the retired name afterwards, and starts empty.
+    const reuse = await jsonAfter(
+      await call(req("POST", "/api/register", { auth: false, body: { username: OWNER, password: "reused-name-pw" } }), "10.1.0.10"),
+    );
+    assert.equal(reuse.res.status, 201);
+    assert.deepEqual(reuse.body.user, { username: OWNER, owner: false }, "a retired name is a new, empty, non-owner account");
+    const reuseBoot = await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: cookieOf(reuse.res) })));
+    assert.equal(reuseBoot.body.sessions.length, 0);
+
+    // Delete an app-created account.
+    const del = await call(req("DELETE", "/api/account", { cookie: newbie, body: { password: "a-fresh-password" } }));
+    assert.equal(del.status, 200);
+    assert.ok(!fs.existsSync(dataFile("newer")), "the workouts are deleted too");
+    assert.equal((await login("newer", "a-fresh-password", "10.1.0.11")).status, 401);
+    check("deleting a local account removes it and its data");
+
+    // Sign-up can be switched off.
+    process.env.ALLOW_REGISTRATION = "false";
+    assert.equal((await jsonAfter(await call(req("GET", "/api/auth", { auth: false })))).body.registration, false);
+    assert.equal(
+      (await call(req("POST", "/api/register", { auth: false, body: { username: "late", password: "long-enough-pw" } }), "10.1.0.12")).status,
+      403,
+    );
+    delete process.env.ALLOW_REGISTRATION;
+    check("ALLOW_REGISTRATION=false still switches sign-up off");
+
+    // Leave nothing behind for the next run.
+    delete process.env.LOCAL_ACCOUNTS;
+    for (const f of ["accounts.json", "account-renames.json"]) fs.rmSync(path.join(ROOT, ".data", f), { force: true });
+    for (const u of ["newbie", "newer", "dominik", "dom", OWNER]) fs.rmSync(dataFile(u), { force: true });
+  }
+
+  // 23. Rest-timer alerts: notifications posted by the local server (fake termux-notification).
+  {
+    const bin = fs.mkdtempSync(path.join(ROOT, ".tmp", "fake-bin-"));
+    const log = path.join(bin, "calls.log");
+    for (const name of ["termux-notification", "termux-notification-remove"])
+      fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n`, { mode: 0o755 });
+    const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const ownerLogin = await call(req("POST", "/api/login", { auth: false, body: { username: OWNER, password: OWNER_PASSWORD } }), "10.2.0.1");
+    const cookie_ = (ownerLogin.headers.get("set-cookie") ?? "").split(";")[0];
+    const post = async (seconds) => jsonAfter(await call(req("POST", "/api/rest-timer", { cookie: cookie_, body: { seconds } })));
+    const del = async () => jsonAfter(await call(req("DELETE", "/api/rest-timer", { cookie: cookie_ })));
+
+    // Off by default (Netlify, plain node): the endpoint answers "no" and does nothing.
+    delete process.env.REST_ALERTS;
+    assert.deepEqual((await post(30)).body, { alerts: false });
+    assert.deepEqual((await del()).body, { alerts: false });
+    for (const bad of [0, -5, 1.5, 3601, "30", null])
+      assert.equal((await post(bad)).res.status, 400, `${JSON.stringify(bad)} is refused`);
+    await sleep(50);
+    assert.deepEqual(calls(), []);
+
+    // On (Termux): a warning at 10 s left and a "rest done" at 0, then the notification is tidied away.
+    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH}`;
+    process.env.REST_ALERTS = "termux";
+    process.env.REST_ALERTS_MS_PER_SECOND = "40";
+    assert.deepEqual((await post(12)).body, { alerts: true });
+    await sleep(12 * 40 + 100);
+    let seen = calls();
+    assert.equal(seen.length, 2, `warning + done, got ${JSON.stringify(seen)}`);
+    assert.match(seen[0], /--content 10 seconds left .*--sound/);
+    assert.match(seen[1], /--content Rest done — go! .*--sound .*--vibrate 300,150,300/);
+    await sleep(25 * 40 + 150);
+    seen = calls();
+    assert.equal(seen.length, 3);
+    assert.match(seen[2], /^termux-notification-remove gym-rest$/);
+    fs.writeFileSync(log, "");
+
+    // A rest of 10 s or less has no warning, only the end.
+    assert.deepEqual((await post(6)).body, { alerts: true });
+    await sleep(6 * 40 + 100);
+    seen = calls();
+    assert.equal(seen.length, 1);
+    assert.match(seen[0], /Rest done/);
+    fs.writeFileSync(log, "");
+
+    // Skipping or pausing cancels everything; restarting replaces the old schedule.
+    await post(60);
+    await sleep(60);
+    assert.deepEqual((await del()).body, { alerts: true });
+    await sleep(60 * 40 + 200);
+    assert.deepEqual(calls(), ["termux-notification-remove gym-rest"], "only the tidy-up, no late alerts");
+    fs.writeFileSync(log, "");
+    await post(20);
+    await post(8); // replaces the 20 s schedule
+    await sleep(20 * 40 + 100);
+    seen = calls();
+    assert.equal(seen.filter((c) => /Rest done/.test(c)).length, 1, "one end alert, from the latest schedule");
+    assert.equal(seen.filter((c) => /10 seconds left/.test(c)).length, 0, "the replaced schedule never fires");
+    check("rest alerts: off without Termux, otherwise a 10 s warning and an end alert as notifications; cancel and replace work");
+
+    // Timing: both alerts are sent 3 s early — 13 s and 3 s before the end of a 20 s rest.
+    process.env.REST_ALERTS_MS_PER_SECOND = "100";
+    fs.writeFileSync(log, "");
+    assert.deepEqual((await post(20)).body, { alerts: true });
+    const t0 = Date.now();
+    const countAt = async (ms) => {
+      await sleep(Math.max(0, t0 + ms - Date.now()));
+      return calls().length;
+    };
+    assert.equal(await countAt(550), 0, "nothing before 7 s into the rest");
+    assert.equal(await countAt(900), 1, "the warning goes at 7 s (13 s before the end)");
+    assert.equal(await countAt(1550), 1, "nothing more until 17 s");
+    assert.equal(await countAt(1950), 2, "the end alert goes at 17 s (3 s before the end)");
+    assert.match(calls()[0], /10 seconds left/);
+    assert.match(calls()[1], /Rest done/);
+    await del();
+    check("rest alerts are sent 3 s early: at 13 s and 3 s before the end");
+
+    delete process.env.REST_ALERTS;
+    delete process.env.REST_ALERTS_MS_PER_SECOND;
+    process.env.PATH = process.env.PATH.split(path.delimiter).slice(1).join(path.delimiter);
+    fs.rmSync(bin, { recursive: true, force: true });
+  }
+
+  // 24. Data safety: a refresh in the middle of a workout must never cost anyone their history.
+  {
+    const quiet = console.error; // the server logs the (deliberate) read errors below
+    console.error = () => undefined;
+    process.once("exit", () => (console.error = quiet));
+    const dataDir = path.join(ROOT, ".data");
+    const stateFile = dataFile(OWNER);
+    const login = await call(req("POST", "/api/login", { auth: false, body: { username: OWNER, password: OWNER_PASSWORD } }), "10.3.0.1");
+    const cookie_ = (login.headers.get("set-cookie") ?? "").split(";")[0];
+    const boot = async () => jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: cookie_ })));
+    const putDay = (date, weight) =>
+      call(req("PUT", `/api/sessions/${date}`, { cookie: cookie_, body: { items: [{ exercise_id: "squat", sets: [{ warmup: false, reps: 5, weight }] }] } }));
+    const day = (i) => new Date(Date.UTC(2026, 9, 16 + i)).toISOString().slice(0, 10);
+
+    // History logged in the app after the built-in history ends (2026-10-14).
+    fs.rmSync(path.join(dataDir, "backups"), { recursive: true, force: true });
+    fs.rmSync(stateFile, { force: true });
+    await boot(); // seeds the owner
+    for (let i = 0; i < 40; i++) assert.equal((await putDay(day(i), 60 + i)).status, 200);
+    const real = (await boot()).body.sessions.length;
+    assert.ok(real >= 52, `owner has seeded + logged history (${real})`);
+
+    // 1. A file that exists but can't be read is an error, never "empty": nothing is overwritten.
+    const good = fs.readFileSync(stateFile, "utf8");
+    const torn = good.slice(0, Math.floor(good.length / 2));
+    fs.writeFileSync(stateFile, torn);
+    const bad = await call(req("GET", "/api/bootstrap", { cookie: cookie_ }));
+    assert.equal(bad.status, 500, "an unreadable document fails the request");
+    assert.equal(fs.readFileSync(stateFile, "utf8"), torn, "...and is left exactly as it was, not replaced by the built-in history");
+    const badSave = await putDay(day(50), 99);
+    assert.equal(badSave.status, 500);
+    assert.equal(fs.readFileSync(stateFile, "utf8"), torn, "a save doesn't overwrite it either");
+    fs.writeFileSync(stateFile, "");
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: cookie_ }))).status, 500, "an empty file is an error too");
+    // ...but a read caught mid-write recovers by itself.
+    fs.writeFileSync(stateFile, torn);
+    setTimeout(() => fs.writeFileSync(stateFile, good), 40);
+    assert.equal((await boot()).body.sessions.length, real, "a momentary torn read is retried and succeeds");
+    // A document that is valid JSON but not a workout document is refused too.
+    fs.writeFileSync(stateFile, JSON.stringify({ hello: "world" }));
+    assert.equal((await call(req("GET", "/api/bootstrap", { cookie: cookie_ }))).status, 500);
+    fs.writeFileSync(stateFile, good);
+    check("an unreadable or invalid saved document is an error — never silently replaced by the built-in history");
+
+    // 2. Writes are atomic and requests queue per account: saves and page loads at the same time lose nothing.
+    const st = JSON.parse(good);
+    const filler = st.sessions[0];
+    for (let i = 0; i < 6000; i++)
+      st.sessions.push({ ...filler, date: `2028-${String(1 + (i % 12)).padStart(2, "0")}-${String(1 + (i % 28)).padStart(2, "0")}`, notes: `x${i}`.padEnd(60, "x") });
+    st.sessions = st.sessions.filter((x, i, arr) => arr.findIndex((y) => y.date === x.date) === i);
+    fs.writeFileSync(stateFile, JSON.stringify(st, null, 1));
+    const big = (await boot()).body.sessions.length;
+    for (let round = 0; round < 150; round++) {
+      const results = await Promise.all([putDay("2026-12-03", 100 + (round % 50)), boot(), boot(), putDay("2026-12-03", 101 + (round % 50)), boot()]);
+      for (const r of results) assert.equal(r.res ? r.res.status : r.status, 200, `request failed in round ${round}`);
+      for (const r of results.filter((x) => x.res)) assert.ok(r.body.sessions.length >= big, `history dropped to ${r.body.sessions.length} in round ${round}`);
+    }
+    assert.ok((await boot()).body.sessions.length >= big, "all history still there after 150 overlapping save + load rounds");
+    check("saves and page loads at the same moment never lose history (150 rounds on a large document)");
+
+    // Many saves at once, to different days: none overwrites another.
+    fs.writeFileSync(stateFile, good);
+    const before = (await boot()).body.sessions.length;
+    const days = Array.from({ length: 25 }, (_, i) => day(100 + i));
+    await Promise.all(days.map((d, i) => putDay(d, 70 + i)));
+    const after = (await boot()).body.sessions;
+    assert.equal(after.length, before + 25, "25 simultaneous saves all land");
+    for (const d of days) assert.ok(after.some((x) => x.date === d), `${d} saved`);
+    check("simultaneous saves to different days all land (no lost updates)");
+
+    // 3. Daily backup of the previous version, newest 14 kept.
+    const backups = path.join(dataDir, "backups");
+    const todayName = `state_${OWNER}.${new Date().toISOString().slice(0, 10)}.json`;
+    assert.ok(fs.existsSync(path.join(backups, todayName)), "a backup exists after the first write of the day");
+    const snap = fs.readFileSync(path.join(backups, todayName), "utf8");
+    await putDay(day(200), 80);
+    assert.equal(fs.readFileSync(path.join(backups, todayName), "utf8"), snap, "one backup per day: later saves don't replace it");
+    JSON.parse(snap); // and it is a complete, valid document
+    for (let i = 1; i <= 20; i++) fs.writeFileSync(path.join(backups, `state_${OWNER}.2026-01-${String(i).padStart(2, "0")}.json`), "{}");
+    fs.rmSync(path.join(backups, todayName));
+    await putDay(day(201), 81); // new "day": takes a backup and prunes the old ones
+    const kept = fs.readdirSync(backups).filter((f) => f.startsWith(`state_${OWNER}.`));
+    assert.equal(kept.length, 14, `only the newest 14 backups are kept (${kept.length})`);
+    assert.ok(kept.includes(todayName), "...including today's");
+    check("the first save each day keeps a backup of the previous version; only the newest 14 are kept");
+
+    // A temporary file is never left behind.
+    assert.deepEqual(fs.readdirSync(dataDir).filter((f) => f.endsWith(".tmp")), []);
+
+    fs.rmSync(backups, { recursive: true, force: true });
+    fs.rmSync(stateFile, { force: true });
+    console.error = quiet;
+  }
+
+  // 25. Day plans are named consistently: an older "Legs" plan becomes "Legs day".
+  {
+    const names = (b) => b.templates.map((t) => t.name);
+    const login = await call(req("POST", "/api/login", { auth: false, body: { username: OWNER, password: OWNER_PASSWORD } }), "10.4.0.1");
+    const cookie_ = (login.headers.get("set-cookie") ?? "").split(";")[0];
+    const boot = async () => (await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: cookie_ })))).body;
+    assert.deepEqual(names(await boot()), ["Push day", "Pull day", "Legs day"], "new data uses the consistent names");
+
+    // An account saved before the rename still has "Legs".
+    const file = dataFile(OWNER);
+    const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+    doc.templates.find((t) => t.id === "legs-day").name = "Legs";
+    fs.writeFileSync(file, JSON.stringify(doc));
+    assert.deepEqual(names(await boot()), ["Push day", "Pull day", "Legs day"], "the old name is updated when the account is opened");
+    assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).templates.find((t) => t.id === "legs-day").name, "Legs day", "...and saved");
+
+    // A plan the user renamed on purpose, or created themselves, is left alone.
+    doc.templates.find((t) => t.id === "legs-day").name = "Quads & glutes";
+    doc.templates.push({ id: "mine", name: "Legs", items: [] });
+    fs.writeFileSync(file, JSON.stringify(doc));
+    assert.deepEqual(names(await boot()), ["Push day", "Pull day", "Quads & glutes", "Legs"]);
+    fs.rmSync(file, { force: true });
+    check("day plans are named alike (Push day, Pull day, Legs day); an old \"Legs\" plan is renamed, custom names are kept");
+  }
+
   console.log(`\n${passed} checks passed.`);
 }
 
 main().catch((e) => {
-  console.error("\nFAILED:", e instanceof Error ? e.message : e);
+  process.stderr.write(`\nFAILED: ${e instanceof Error ? e.message : e}\n`);
   if (e && e.expected !== undefined) {
-    console.error("expected:", e.expected, "\nactual:  ", e.actual);
+    process.stderr.write(`expected: ${e.expected}\nactual:   ${e.actual}\n`);
   }
   process.exitCode = 1;
 });

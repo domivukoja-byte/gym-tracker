@@ -15,7 +15,7 @@ export const FORMULA_LABELS: Record<FormulaKey, string> = {
 export const GROUP_COLORS: Record<MuscleGroup, string> = {
   PUSH: "text-rose-300 bg-rose-500/15 border-rose-500/30",
   PULL: "text-sky-300 bg-sky-500/15 border-sky-500/30",
-  LEGS: "text-emerald-300 bg-emerald-500/15 border-emerald-500/30",
+  LEGS: "text-violet-300 bg-violet-500/15 border-violet-500/30",
 };
 
 export interface Exercise {
@@ -69,6 +69,7 @@ export interface AccountInfo {
   username: string;
   owner: boolean;
   canChangePassword: boolean;
+  canChangeUsername: boolean;
   /** False for accounts defined in the site's APP_USERS setting. */
   canDelete: boolean;
 }
@@ -83,7 +84,6 @@ export interface Bootstrap {
   exercises: Exercise[];
   templates: Template[];
   sessions: Session[];
-  onedrive: { connected: boolean };
   user: WhoAmI;
 }
 
@@ -97,24 +97,4 @@ export interface ImportSummary {
   exercisesMatched: string[]; // already present — left untouched
   templatesAdded: string[];
   templatesSkipped: string[]; // already present — yours was kept
-}
-
-/** OneDrive / Excel sync state (GET /api/onedrive/status). */
-export interface OdStatus {
-  configured: boolean;
-  connected: boolean;
-  shareUrl: string | null;
-  lastSyncAt: number | null;
-  workbook: string | null;
-}
-
-/** Result of one two-way sync run (POST /api/onedrive/sync). */
-export interface SyncResult {
-  connected: boolean;
-  pulled: string[]; // dates imported from the spreadsheet
-  pushed: string[]; // dates written to the spreadsheet
-  conflicts: string[]; // dates changed in both — app version won
-  created: string[]; // exercises created in the app from sheet headers
-  extended: string[]; // new column blocks written to the sheet
-  unchanged: number;
 }

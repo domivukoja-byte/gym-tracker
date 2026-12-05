@@ -4,23 +4,14 @@ import { Dumbbell } from "lucide-react";
 import { api } from "./lib/api";
 import { DataProvider, useData } from "./state/store";
 import Nav from "./components/Nav";
+import ScrollMemory from "./components/ScrollMemory";
 import { RestTimerBar, RestTimerProvider, useRestTimer } from "./components/RestTimer";
 import Dashboard from "./pages/Dashboard";
 import LogWorkout from "./pages/LogWorkout";
 import History, { SessionDetail } from "./pages/History";
 import Exercises from "./pages/Exercises";
 import Settings from "./pages/Settings";
-
-/** Last username used on this device, so returning here only asks for a password. */
-const LAST_USER = "gt_last_user";
-
-function lastUser(): string {
-  try {
-    return localStorage.getItem(LAST_USER) ?? "";
-  } catch {
-    return "";
-  }
-}
+import { lastUser, rememberUser } from "./lib/lastUser";
 
 /** Mirrors the server's rules (netlify/lib/accounts.ts) so mistakes are caught before a round trip. */
 const USERNAME_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
@@ -84,11 +75,7 @@ function SignIn() {
     setError(null);
     try {
       const who = registering ? await api.register(name, password) : await api.login(username.trim(), password);
-      try {
-        localStorage.setItem(LAST_USER, who.username);
-      } catch {
-        /* private mode — the app just asks for the name next time */
-      }
+      rememberUser(who.username);
       setPassword("");
       setConfirm("");
       await reload();
@@ -101,19 +88,19 @@ function SignIn() {
 
   return (
     <div className="flex min-h-dvh flex-col items-center justify-center gap-6 px-6 text-center">
-      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
+      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
         <Dumbbell className="h-8 w-8" />
       </div>
       <div>
         <h1 className="text-2xl font-bold text-white">Gym Tracker</h1>
-        <p className="mt-1 max-w-sm text-sm text-slate-400">
+        <p className="mt-1 max-w-sm text-sm text-stone-400">
           {registering
             ? "Create an account — your workouts stay private to it."
             : "Your workouts, sets and 1RM progress — synced to the cloud."}
         </p>
       </div>
       <form className="flex w-full max-w-xs flex-col gap-2" onSubmit={submit}>
-        <label className="text-left text-xs text-slate-500" htmlFor="username">
+        <label className="text-left text-xs text-stone-500" htmlFor="username">
           Username
         </label>
         <input
@@ -128,7 +115,7 @@ function SignIn() {
           value={username}
           onChange={(e) => setUsername(e.target.value)}
         />
-        <label className="text-left text-xs text-slate-500" htmlFor="password">
+        <label className="text-left text-xs text-stone-500" htmlFor="password">
           Password
         </label>
         <input
@@ -142,7 +129,7 @@ function SignIn() {
         />
         {registering && (
           <>
-            <label className="text-left text-xs text-slate-500" htmlFor="confirm">
+            <label className="text-left text-xs text-stone-500" htmlFor="confirm">
               Repeat password
             </label>
             <input
@@ -153,7 +140,7 @@ function SignIn() {
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
             />
-            <p className="text-left text-[11px] text-slate-600">
+            <p className="text-left text-[11px] text-stone-600">
               Username: lowercase letters, digits, “.”, “_” or “-” (max 32). Password: at least {MIN_PASSWORD}{" "}
               characters.
             </p>
@@ -165,11 +152,11 @@ function SignIn() {
         {error && <p className="text-xs text-red-300">{error}</p>}
       </form>
       {(canRegister || registering) && (
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-stone-500">
           {registering ? "Already have an account?" : "New here?"}{" "}
           <button
             type="button"
-            className="font-medium text-emerald-400 hover:text-emerald-300"
+            className="font-medium text-amber-400 hover:text-amber-300"
             onClick={() => switchMode(registering ? "signin" : "register")}
           >
             {registering ? "Sign in" : "Create an account"}
@@ -183,22 +170,30 @@ function SignIn() {
 function Splash() {
   return (
     <div className="flex min-h-dvh items-center justify-center">
-      <div className="h-8 w-8 animate-spin rounded-full border-2 border-line border-t-emerald-400" />
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-line border-t-amber-400" />
     </div>
   );
 }
 
 function Shell() {
   const { loading, needsAuth, error, reload } = useData();
-  useRestTimer(); // start the timer ticker for the whole app
+  const timer = useRestTimer(); // also starts the timer ticker for the whole app
+  // The timer floats above the bottom of the screen; while it is showing, leave room
+  // under the page so the last buttons (like "Add exercise") can be scrolled clear of it.
+  const timerShown = timer.remaining > 0 || timer.finished;
 
   if (loading) return <Splash />;
   if (needsAuth) return <SignIn />;
 
   return (
     <div className="min-h-dvh">
+      <ScrollMemory />
       <Nav />
-      <main className="mx-auto w-full max-w-5xl px-4 pb-28 pt-4 lg:ml-60 lg:pb-10 lg:pl-6 lg:pr-6">
+      <main
+        className={`mx-auto w-full max-w-5xl px-4 pt-4 lg:ml-60 lg:pl-6 lg:pr-6 ${
+          timerShown ? "pb-52 lg:pb-40" : "pb-28 lg:pb-10"
+        }`}
+      >
         {error && (
           <div className="mb-4 flex items-center justify-between rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-300">
             <span>Failed to load data: {error}</span>
