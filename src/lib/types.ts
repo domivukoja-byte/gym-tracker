@@ -13,9 +13,9 @@ export const FORMULA_LABELS: Record<FormulaKey, string> = {
 };
 
 export const GROUP_COLORS: Record<MuscleGroup, string> = {
-  PUSH: "text-rose-300 bg-rose-500/15 border-rose-500/30",
-  PULL: "text-sky-300 bg-sky-500/15 border-sky-500/30",
-  LEGS: "text-violet-300 bg-violet-500/15 border-violet-500/30",
+  PUSH: "text-blue-300 bg-blue-500/15 border-blue-500/30",
+  PULL: "text-green-300 bg-green-500/15 border-green-500/30",
+  LEGS: "text-amber-300 bg-amber-500/15 border-amber-500/30",
 };
 
 export interface Exercise {

@@ -261,10 +261,10 @@ function Empty({ text }: { text: string }) {
 
 const GROUPS: MuscleGroup[] = ["PUSH", "PULL", "LEGS"];
 
-/** Muted hues that sit well on the warm dark theme; the muscle-split bars and the calendar share them. */
-const GROUP_HEX: Record<MuscleGroup, string> = { PUSH: "#e5566d", PULL: "#3aa0c9", LEGS: "#8e6ad8" };
-/** For a day whose exercises have no known group. */
-const UNKNOWN_HEX = "#f59e0b";
+/** Dark blue, dark green and amber: the muscle-split bars and the calendar share them (and the tags match). */
+const GROUP_HEX: Record<MuscleGroup, string> = { PUSH: "#2f5fc9", PULL: "#2f8f5b", LEGS: "#f59e0b" };
+/** For a day whose exercises have no known group: neutral, so it can't be mistaken for Legs. */
+const UNKNOWN_HEX = "#a8a29e";
 
 const groupLabel = (g: MuscleGroup): string => g[0] + g.slice(1).toLowerCase();
 
