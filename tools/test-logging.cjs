@@ -125,6 +125,36 @@ async function main() {
   delete process.env.TZ;
   check("dates, the Monday-first calendar, streaks and day navigation are right in every timezone");
 
+  // ---- calendar days are tagged with what was trained (Push / Pull / Legs), in a fixed order
+  {
+    const ex = [
+      { id: "bench", group: "PUSH" },
+      { id: "row", group: "PULL" },
+      { id: "squat", group: "LEGS" },
+    ];
+    const item = (exercise_id, ...sets) => ({ exercise_id, sets });
+    const day = (date, ...items) => ({ date, items });
+    const sessions = [
+      day("2026-12-01", item("bench", W(60, 8))), // push only
+      day("2026-12-02", item("squat", W(100, 5)), item("row", W(50, 8))), // legs + pull, logged legs first
+      day("2026-12-03", item("squat", W(100, 5)), item("bench", W(60, 8)), item("row", W(50, 8))), // all three
+      day("2026-12-04", item("mystery", W(10, 10))), // an exercise that no longer exists
+      day("2026-11-30", item("squat", U(40, 10)), item("bench", W(60, 8))), // legs only warmed up: doesn't count as legs
+    ];
+    const week = trainingCalendar(sessions, "2026-12-06", ex)[11]; // Mon 30 Nov .. Sun 6 Dec
+    const groups = week.map((d) => (d ? d.groups : null));
+    assert.deepEqual(groups[0], ["PUSH"], "a warm-up alone doesn't add a group");
+    assert.deepEqual(groups[1], ["PUSH"], "push day");
+    assert.deepEqual(groups[2], ["PULL", "LEGS"], "two kinds in one day, always in Push, Pull, Legs order");
+    assert.deepEqual(groups[3], ["PUSH", "PULL", "LEGS"], "all three kinds");
+    assert.deepEqual(groups[4], [], "an unknown exercise adds no group");
+    assert.ok(week[4].volume > 0, "...but the day still counts as a training day");
+    assert.deepEqual(groups[5], [], "a rest day has none");
+    assert.equal(week[5].volume, 0);
+    assert.deepEqual(trainingCalendar(sessions, "2026-12-06")[11][1].groups, [], "without the exercise list there are no groups, only volume");
+    check("calendar days say whether they were push, pull and/or legs");
+  }
+
   console.log(`\n${passed} checks passed.`);
 }
 

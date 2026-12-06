@@ -10,6 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import { Play, Trophy } from "lucide-react";
+import type { MuscleGroup } from "../lib/types";
 import { useData, useSessions } from "../state/store";
 import { e1rmSeries, fmtDate, fmtKg, groupSplit, personalRecords, todayISO, trainingCalendar } from "../lib/fitness";
 
@@ -35,7 +36,7 @@ export default function Dashboard() {
 
   const loggedToday = useMemo(() => sessions.some((s) => s.date === today), [sessions, today]);
 
-  const calendar = useMemo(() => trainingCalendar(sessions, today), [sessions, today]);
+  const calendar = useMemo(() => trainingCalendar(sessions, today, exercises), [sessions, today, exercises]);
   const calendarSessionCount = calendar.flat().filter((d) => d && d.volume > 0).length;
   const monthLabels = useMemo(
     () =>
@@ -111,9 +112,12 @@ export default function Dashboard() {
                     <div
                       key={day.date}
                       title={`${fmtDate(day.date, { weekday: "short", day: "numeric", month: "short" })} — ${
-                        day.volume ? fmtKg(day.volume) : "rest"
+                        day.volume > 0
+                          ? `${day.groups.length ? day.groups.map(groupLabel).join(" + ") + " · " : ""}${fmtKg(day.volume)}`
+                          : "rest"
                       }`}
-                      className={`h-5 w-5 rounded-[4px] ${heatColor(day.volume)}`}
+                      className={`h-5 w-5 rounded-[4px] ${day.volume > 0 && !day.groups.length ? "bg-amber-500/70" : day.volume > 0 ? "" : "bg-white/[0.04]"}`}
+                      style={day.volume > 0 && day.groups.length ? { background: groupBackground(day.groups) } : undefined}
                     />
                   ) : (
                     <div key={`x-${wi}-${di}`} className="h-5 w-5" />
@@ -123,12 +127,17 @@ export default function Dashboard() {
             ))}
           </div>
         </div>
-        <div className="mt-3 flex items-center gap-1.5 text-[10px] text-stone-500">
-          less
-          {[0, 2500, 5000, 7500, 10000].map((v) => (
-            <span key={v} className={`h-3 w-3 rounded-[3px] ${heatColor(v)}`} />
+        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-stone-500">
+          {GROUPS.map((g) => (
+            <span key={g} className="flex items-center gap-1">
+              <span className="h-3 w-3 rounded-[3px]" style={{ background: GROUP_HEX[g] }} />
+              {groupLabel(g)}
+            </span>
           ))}
-          more
+          <span className="flex items-center gap-1">
+            <span className="h-3 w-3 rounded-[3px]" style={{ background: groupBackground(["PULL", "LEGS"]) }} />
+            two in one day
+          </span>
         </div>
       </section>
 
@@ -244,11 +253,17 @@ function Empty({ text }: { text: string }) {
   return <div className="flex h-24 items-center justify-center text-sm text-stone-600">{text}</div>;
 }
 
-/** Calendar cell colour by that day's lifted volume (darker = heavier day). */
-function heatColor(volume: number): string {
-  if (volume <= 0) return "bg-white/[0.04]";
-  if (volume < 2500) return "bg-amber-500/30";
-  if (volume < 5000) return "bg-amber-500/50";
-  if (volume < 7500) return "bg-amber-500/70";
-  return "bg-amber-500/95";
+const GROUPS: MuscleGroup[] = ["PUSH", "PULL", "LEGS"];
+
+/** The same hues as the muscle-split bars and the group tags (rose, sky, violet). */
+const GROUP_HEX: Record<MuscleGroup, string> = { PUSH: "#fb7185", PULL: "#38bdf8", LEGS: "#a78bfa" };
+
+const groupLabel = (g: MuscleGroup): string => g[0] + g.slice(1).toLowerCase();
+
+/** A calendar cell's fill: one colour, or the colours side by side on a diagonal when a day had several types. */
+function groupBackground(groups: MuscleGroup[]): string {
+  if (groups.length === 1) return GROUP_HEX[groups[0]];
+  const step = 100 / groups.length;
+  const stops = groups.map((g, i) => `${GROUP_HEX[g]} ${(i * step).toFixed(1)}% ${((i + 1) * step).toFixed(1)}%`);
+  return `linear-gradient(135deg, ${stops.join(", ")})`;
 }

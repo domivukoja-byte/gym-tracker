@@ -194,18 +194,48 @@ export function addDays(iso: string, delta: number): string {
   return isoOf(d);
 }
 
-/** The last 12 weeks as columns, each Monday..Sunday, ending with the current week; future days are null. */
-export function trainingCalendar(sessions: Session[], today: string): ({ date: string; volume: number } | null)[][] {
-  const vols = new Map(sessions.map((s) => [s.date, totalVolume(s)]));
+export interface CalendarDay {
+  date: string;
+  /** Total lifted volume that day (0 = rest day). */
+  volume: number;
+  /** Which kinds of training the day had, always in Push, Pull, Legs order (empty on a rest day). */
+  groups: MuscleGroup[];
+}
+
+const GROUP_ORDER: MuscleGroup[] = ["PUSH", "PULL", "LEGS"];
+
+/** The kinds of training in a session: the muscle groups of the exercises that have working sets logged. */
+function sessionGroups(session: Session | undefined, groupOf: Map<string, MuscleGroup>): MuscleGroup[] {
+  if (!session) return [];
+  const seen = new Set<MuscleGroup>();
+  for (const item of session.items) {
+    const group = groupOf.get(item.exercise_id);
+    if (group && item.sets.some((s) => !s.warmup && s.reps != null && s.weight != null)) seen.add(group);
+  }
+  return GROUP_ORDER.filter((g) => seen.has(g));
+}
+
+/**
+ * The last 12 weeks as columns, each Monday..Sunday, ending with the current week; future days are
+ * null. Each day says which muscle groups were trained (`exercises` maps exercises to groups).
+ */
+export function trainingCalendar(
+  sessions: Session[],
+  today: string,
+  exercises: Pick<Exercise, "id" | "group">[] = [],
+): (CalendarDay | null)[][] {
+  const byDate = new Map(sessions.map((s) => [s.date, s]));
+  const groupOf = new Map(exercises.map((e) => [e.id, e.group]));
   const monday = new Date(today + "T12:00:00");
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7)); // back to Monday (getDay: Sun=0)
   const firstMonday = isoOf(monday);
-  const weeks: ({ date: string; volume: number } | null)[][] = [];
+  const weeks: (CalendarDay | null)[][] = [];
   for (let w = 0; w < 12; w++) {
-    const week: ({ date: string; volume: number } | null)[] = [];
+    const week: (CalendarDay | null)[] = [];
     for (let d = 0; d < 7; d++) {
       const iso = addDays(firstMonday, (w - 11) * 7 + d);
-      week.push(iso > today ? null : { date: iso, volume: vols.get(iso) ?? 0 });
+      const session = byDate.get(iso);
+      week.push(iso > today ? null : { date: iso, volume: session ? totalVolume(session) : 0, groups: sessionGroups(session, groupOf) });
     }
     weeks.push(week);
   }
