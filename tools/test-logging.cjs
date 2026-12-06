@@ -29,7 +29,7 @@ const U = (weight, reps) => ({ warmup: true, reps, weight });
 const E = (warmup = false) => ({ warmup, reps: null, weight: null });
 
 async function main() {
-  const { addDays, currentStreak, ghostFor, groupSplit, isoOf, todayISO, trainingCalendar } = await load("fitness.ts", "fitness-test.mjs");
+  const { addDays, currentStreak, ghostFor, groupSplit, heatLevel, isoOf, todayISO, trainingCalendar } = await load("fitness.ts", "fitness-test.mjs");
   const { filledKey, pickDraft } = await load("draftCache.ts", "draft-test.mjs");
 
   // ---- ghostFor: last time had 1 warm-up and 3 working sets; today has 2 warm-up rows and 4 working rows
@@ -153,6 +153,11 @@ async function main() {
     assert.equal(week[5].volume, 0);
     assert.deepEqual(trainingCalendar(sessions, "2026-12-06")[11][1].groups, [], "without the exercise list there are no groups, only volume");
     check("calendar days say whether they were push, pull and/or legs");
+
+    // heavier days are drawn brighter, in four steps
+    assert.deepEqual([0, 1, 2499, 2500, 4999, 5000, 7499, 7500, 20000].map(heatLevel), [0.3, 0.3, 0.3, 0.5, 0.5, 0.7, 0.7, 0.95, 0.95]);
+    for (let v = 0; v < 20000; v += 250) assert.ok(heatLevel(v + 250) >= heatLevel(v), "never dimmer for a heavier day");
+    check("calendar brightness grows with the day's volume (0.3 / 0.5 / 0.7 / 0.95)");
   }
 
   console.log(`\n${passed} checks passed.`);

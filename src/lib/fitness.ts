@@ -194,6 +194,14 @@ export function addDays(iso: string, delta: number): string {
   return isoOf(d);
 }
 
+/** How strongly a trained day is drawn on the calendar: 0.3 for a light day up to 0.95 for a heavy one. */
+export function heatLevel(volume: number): number {
+  if (volume < 2500) return 0.3;
+  if (volume < 5000) return 0.5;
+  if (volume < 7500) return 0.7;
+  return 0.95;
+}
+
 export interface CalendarDay {
   date: string;
   /** Total lifted volume that day (0 = rest day). */

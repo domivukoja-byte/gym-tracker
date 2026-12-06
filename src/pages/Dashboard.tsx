@@ -12,7 +12,7 @@ import {
 import { Play, Trophy } from "lucide-react";
 import type { MuscleGroup } from "../lib/types";
 import { useData, useSessions } from "../state/store";
-import { e1rmSeries, fmtDate, fmtKg, groupSplit, personalRecords, todayISO, trainingCalendar } from "../lib/fitness";
+import { e1rmSeries, fmtDate, fmtKg, groupSplit, heatLevel, personalRecords, todayISO, trainingCalendar } from "../lib/fitness";
 
 const AXIS = { stroke: "#78716c", fontSize: 11 };
 const tooltipStyle = {
@@ -116,8 +116,8 @@ export default function Dashboard() {
                           ? `${day.groups.length ? day.groups.map(groupLabel).join(" + ") + " · " : ""}${fmtKg(day.volume)}`
                           : "rest"
                       }`}
-                      className={`h-5 w-5 rounded-[4px] ${day.volume > 0 && !day.groups.length ? "bg-amber-500/70" : day.volume > 0 ? "" : "bg-white/[0.04]"}`}
-                      style={day.volume > 0 && day.groups.length ? { background: groupBackground(day.groups) } : undefined}
+                      className={`h-5 w-5 rounded-[4px] ${day.volume > 0 ? "" : "bg-white/[0.04]"}`}
+                      style={day.volume > 0 ? { background: dayBackground(day.groups, heatLevel(day.volume)) } : undefined}
                     />
                   ) : (
                     <div key={`x-${wi}-${di}`} className="h-5 w-5" />
@@ -130,14 +130,21 @@ export default function Dashboard() {
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-stone-500">
           {GROUPS.map((g) => (
             <span key={g} className="flex items-center gap-1">
-              <span className="h-3 w-3 rounded-[3px]" style={{ background: GROUP_HEX[g] }} />
+              <span className="h-3 w-3 rounded-[3px]" style={{ background: dayBackground([g], 0.85) }} />
               {groupLabel(g)}
             </span>
           ))}
           <span className="flex items-center gap-1">
-            <span className="h-3 w-3 rounded-[3px]" style={{ background: groupBackground(["PULL", "LEGS"]) }} />
+            <span className="h-3 w-3 rounded-[3px]" style={{ background: dayBackground(["PULL", "LEGS"], 0.85) }} />
             two in one day
           </span>
+        </div>
+        <div className="mt-1.5 flex items-center gap-1.5 text-[10px] text-stone-500">
+          lighter
+          {[0.3, 0.5, 0.7, 0.95].map((a) => (
+            <span key={a} className="h-3 w-3 rounded-[3px]" style={{ background: `rgba(231,229,228,${a * 0.8})` }} />
+          ))}
+          heavier day
         </div>
       </section>
 
@@ -228,7 +235,6 @@ export default function Dashboard() {
           {(["PUSH", "PULL", "LEGS"] as const).map((g) => {
             const v = split[g];
             const pct = Math.round((v / splitTotal) * 100);
-            const color = g === "PUSH" ? "bg-rose-400" : g === "PULL" ? "bg-sky-400" : "bg-violet-400";
             return (
               <div key={g}>
                 <div className="mb-1 flex justify-between text-xs">
@@ -238,7 +244,7 @@ export default function Dashboard() {
                   </span>
                 </div>
                 <div className="h-2.5 overflow-hidden rounded-full bg-white/5">
-                  <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
+                  <div className="h-full rounded-full" style={{ width: `${pct}%`, background: GROUP_HEX[g] }} />
                 </div>
               </div>
             );
@@ -255,15 +261,26 @@ function Empty({ text }: { text: string }) {
 
 const GROUPS: MuscleGroup[] = ["PUSH", "PULL", "LEGS"];
 
-/** The same hues as the muscle-split bars and the group tags (rose, sky, violet). */
-const GROUP_HEX: Record<MuscleGroup, string> = { PUSH: "#fb7185", PULL: "#38bdf8", LEGS: "#a78bfa" };
+/** Muted hues that sit well on the warm dark theme; the muscle-split bars and the calendar share them. */
+const GROUP_HEX: Record<MuscleGroup, string> = { PUSH: "#e5566d", PULL: "#3aa0c9", LEGS: "#8e6ad8" };
+/** For a day whose exercises have no known group. */
+const UNKNOWN_HEX = "#f59e0b";
 
 const groupLabel = (g: MuscleGroup): string => g[0] + g.slice(1).toLowerCase();
 
-/** A calendar cell's fill: one colour, or the colours side by side on a diagonal when a day had several types. */
-function groupBackground(groups: MuscleGroup[]): string {
-  if (groups.length === 1) return GROUP_HEX[groups[0]];
-  const step = 100 / groups.length;
-  const stops = groups.map((g, i) => `${GROUP_HEX[g]} ${(i * step).toFixed(1)}% ${((i + 1) * step).toFixed(1)}%`);
+const rgba = (hex: string, alpha: number): string => {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+};
+
+/**
+ * A calendar cell's fill: the colour of the muscle group trained (side by side on a diagonal when a
+ * day had several), drawn brighter the heavier the day was.
+ */
+function dayBackground(groups: MuscleGroup[], alpha: number): string {
+  const colors = groups.length ? groups.map((g) => GROUP_HEX[g]) : [UNKNOWN_HEX];
+  if (colors.length === 1) return rgba(colors[0], alpha);
+  const step = 100 / colors.length;
+  const stops = colors.map((c, i) => `${rgba(c, alpha)} ${(i * step).toFixed(1)}% ${((i + 1) * step).toFixed(1)}%`);
   return `linear-gradient(135deg, ${stops.join(", ")})`;
 }
