@@ -116,9 +116,13 @@ export default function Dashboard() {
                           ? `${day.groups.length ? day.groups.map(groupLabel).join(" + ") + " · " : ""}${fmtKg(day.volume)}`
                           : "rest"
                       }`}
-                      className={`h-5 w-5 rounded-[4px] ${day.volume > 0 ? "" : "bg-white/[0.04]"}`}
+                      className={`h-5 w-5 rounded-[4px] text-center text-[9px] font-medium leading-5 tabular-nums ${
+                        day.volume > 0 ? "text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.7)]" : "bg-white/[0.04] text-stone-600"
+                      }`}
                       style={day.volume > 0 ? { background: dayBackground(day.groups, heatLevel(day.volume)) } : undefined}
-                    />
+                    >
+                      {Number(day.date.slice(8))}
+                    </div>
                   ) : (
                     <div key={`x-${wi}-${di}`} className="h-5 w-5" />
                   ),

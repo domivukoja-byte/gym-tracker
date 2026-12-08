@@ -243,3 +243,26 @@ export function parseWorkbook(sheets: Sheet[]): WorkbookImport {
     throw new Error(`The sheet "${sheet.sheet}" is too short to hold a workout log.`);
   return { sheet: sheet.sheet, ...parseWorkoutSheet(sheet.data) };
 }
+
+/**
+ * Reads a JSON backup (Settings → JSON backup, or `npm run accounts:export -- --data`) into the same
+ * shape a workbook import uses, so the server's merge (and its preview) handle both alike. Only the
+ * shape is checked here; the server validates every value.
+ */
+export function parseBackup(text: string): WorkbookImport {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("That file isn't a valid JSON backup.");
+  }
+  const b = raw as { exercises?: unknown; templates?: unknown; sessions?: unknown } | null;
+  if (!b || typeof b !== "object" || !Array.isArray(b.sessions) || !Array.isArray(b.exercises))
+    throw new Error("That doesn't look like a Gym Tracker backup (it needs exercises and sessions).");
+  return {
+    sheet: "JSON backup",
+    exercises: b.exercises as ImportedExercise[],
+    templates: (Array.isArray(b.templates) ? b.templates : []) as ImportedTemplate[],
+    sessions: b.sessions as ImportedSession[],
+  };
+}

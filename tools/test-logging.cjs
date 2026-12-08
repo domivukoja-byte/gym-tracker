@@ -29,7 +29,7 @@ const U = (weight, reps) => ({ warmup: true, reps, weight });
 const E = (warmup = false) => ({ warmup, reps: null, weight: null });
 
 async function main() {
-  const { addDays, currentStreak, ghostFor, groupSplit, heatLevel, isoOf, todayISO, trainingCalendar } = await load("fitness.ts", "fitness-test.mjs");
+  const { addDays, calendarGroups, currentStreak, ghostFor, groupSplit, heatLevel, historyGroups, isoOf, todayISO, trainingCalendar } = await load("fitness.ts", "fitness-test.mjs");
   const { filledKey, pickDraft } = await load("draftCache.ts", "draft-test.mjs");
 
   // ---- ghostFor: last time had 1 warm-up and 3 working sets; today has 2 warm-up rows and 4 working rows
@@ -153,6 +153,37 @@ async function main() {
     assert.equal(week[5].volume, 0);
     assert.deepEqual(trainingCalendar(sessions, "2026-12-06")[11][1].groups, [], "without the exercise list there are no groups, only volume");
     check("calendar days say whether they were push, pull and/or legs");
+    // ---- majority rule: the group with the most exercises wins; ties show every tied group
+    const groupOf = new Map([
+      ["b1", "PUSH"], ["b2", "PUSH"], ["b3", "PUSH"], ["b4", "PUSH"], ["b5", "PUSH"], ["b6", "PUSH"],
+      ["r1", "PULL"], ["r2", "PULL"], ["r3", "PULL"], ["r4", "PULL"], ["r5", "PULL"],
+      ["s1", "LEGS"], ["s2", "LEGS"],
+    ]);
+    const mk = (...ids) => ({ date: "2026-12-01", items: ids.map((id) => ({ exercise_id: id, sets: [W(50, 8)] })) });
+    const cal = (...ids) => calendarGroups(mk(...ids), groupOf);
+    const hist = (...ids) => historyGroups(mk(...ids), groupOf);
+    assert.deepEqual(cal("b1", "b2", "b3", "b4", "b5", "b6", "r1", "r2"), ["PUSH"], "6 push + 2 pull = a push day");
+    assert.deepEqual(cal("r1", "r2", "r3", "r4", "r5", "s1", "b1"), ["PULL"], "5 pull + 1 legs + 1 push = a pull day");
+    assert.deepEqual(cal("s1", "s2", "b1"), ["LEGS"], "2 legs + 1 push = a legs day");
+    assert.deepEqual(cal("b1", "b2", "r1", "r2", "s1"), ["PUSH", "PULL"], "2 push + 2 pull + 1 legs: push and pull tie");
+    assert.deepEqual(cal("b1", "r1", "s1"), ["PUSH", "PULL", "LEGS"], "1/1/1: all three tie");
+    assert.deepEqual(cal("r1", "r2", "s1", "s2", "b1"), ["PULL", "LEGS"], "2 pull + 2 legs + 1 push: pull and legs tie, in Push/Pull/Legs order");
+    assert.deepEqual(cal("b1"), ["PUSH"]);
+    assert.deepEqual(cal(), [], "an empty day has no group");
+    assert.deepEqual(cal("unknown-exercise"), [], "unknown exercises count for nothing");
+    // History: the same, but any leg exercise at all adds the Legs label
+    assert.deepEqual(hist("b1", "b2", "b3", "b4", "b5", "b6", "r1", "r2"), ["PUSH"], "no legs: same as the calendar");
+    assert.deepEqual(hist("b1", "b2", "b3", "b4", "b5", "b6", "r1", "r2", "s1"), ["PUSH", "LEGS"], "6 push + 2 pull + 1 legs: push day, and legs is still shown");
+    assert.deepEqual(hist("r1", "r2", "r3", "r4", "r5", "s1", "b1"), ["PULL", "LEGS"], "5 pull + 1 legs + 1 push: pull + legs");
+    assert.deepEqual(hist("b1", "b2", "r1", "r2", "s1"), ["PUSH", "PULL", "LEGS"], "a tie plus a legs exercise: all three");
+    assert.deepEqual(hist("s1", "s2", "b1"), ["LEGS"], "legs already the majority: shown once");
+    assert.deepEqual(hist("b1", "r1", "s1"), ["PUSH", "PULL", "LEGS"]);
+    assert.deepEqual(hist("s1"), ["LEGS"], "one leg exercise on its own is a legs day");
+    // a warm-up alone doesn't make an exercise count
+    const warm = { date: "2026-12-01", items: [{ exercise_id: "b1", sets: [W(50, 8)] }, { exercise_id: "s1", sets: [U(40, 10)] }] };
+    assert.deepEqual(historyGroups(warm, groupOf), ["PUSH"], "a leg warm-up with no working set is not a legs day");
+    check("a day is coloured by the majority group (ties share it); History also always shows Legs when legs were trained");
+
 
     // heavier days are drawn brighter, in four steps
     assert.deepEqual([0, 1, 2499, 2500, 4999, 5000, 7499, 7500, 20000].map(heatLevel), [0.3, 0.3, 0.3, 0.5, 0.5, 0.7, 0.7, 0.95, 0.95]);

@@ -206,26 +206,51 @@ export interface CalendarDay {
   date: string;
   /** Total lifted volume that day (0 = rest day). */
   volume: number;
-  /** Which kinds of training the day had, always in Push, Pull, Legs order (empty on a rest day). */
+  /** The kind(s) of training that day, by majority of exercises; ties show all tied groups (empty on a rest day). */
   groups: MuscleGroup[];
 }
 
 const GROUP_ORDER: MuscleGroup[] = ["PUSH", "PULL", "LEGS"];
 
-/** The kinds of training in a session: the muscle groups of the exercises that have working sets logged. */
-function sessionGroups(session: Session | undefined, groupOf: Map<string, MuscleGroup>): MuscleGroup[] {
-  if (!session) return [];
-  const seen = new Set<MuscleGroup>();
-  for (const item of session.items) {
+/** How many exercises of each muscle group the session has working sets for. */
+export function groupCounts(session: Session | undefined, groupOf: Map<string, MuscleGroup>): Record<MuscleGroup, number> {
+  const counts: Record<MuscleGroup, number> = { PUSH: 0, PULL: 0, LEGS: 0 };
+  for (const item of session?.items ?? []) {
     const group = groupOf.get(item.exercise_id);
-    if (group && item.sets.some((s) => !s.warmup && s.reps != null && s.weight != null)) seen.add(group);
+    if (group && item.sets.some((s) => !s.warmup && s.reps != null && s.weight != null)) counts[group] += 1;
   }
-  return GROUP_ORDER.filter((g) => seen.has(g));
+  return counts;
+}
+
+/**
+ * What kind of day it was: the muscle group with the most exercises. When two or three groups tie
+ * for the most, all the tied ones are returned. Always in Push, Pull, Legs order; empty if nothing
+ * is known.
+ */
+export function majorityGroups(counts: Record<MuscleGroup, number>): MuscleGroup[] {
+  const most = Math.max(...GROUP_ORDER.map((g) => counts[g]));
+  return most > 0 ? GROUP_ORDER.filter((g) => counts[g] === most) : [];
+}
+
+/** The calendar's kind of day (see `majorityGroups`). */
+export function calendarGroups(session: Session | undefined, groupOf: Map<string, MuscleGroup>): MuscleGroup[] {
+  return majorityGroups(groupCounts(session, groupOf));
+}
+
+/**
+ * The History labels: the majority group(s) as for the calendar, plus Legs whenever any leg exercise
+ * was done — legs are usually trained alongside something else, so this shows every leg day.
+ */
+export function historyGroups(session: Session | undefined, groupOf: Map<string, MuscleGroup>): MuscleGroup[] {
+  const counts = groupCounts(session, groupOf);
+  const labels = new Set(majorityGroups(counts));
+  if (counts.LEGS > 0) labels.add("LEGS");
+  return GROUP_ORDER.filter((g) => labels.has(g));
 }
 
 /**
  * The last 12 weeks as columns, each Monday..Sunday, ending with the current week; future days are
- * null. Each day says which muscle groups were trained (`exercises` maps exercises to groups).
+ * null. Each day says what kind of training it was (`exercises` maps exercises to groups).
  */
 export function trainingCalendar(
   sessions: Session[],
@@ -243,7 +268,7 @@ export function trainingCalendar(
     for (let d = 0; d < 7; d++) {
       const iso = addDays(firstMonday, (w - 11) * 7 + d);
       const session = byDate.get(iso);
-      week.push(iso > today ? null : { date: iso, volume: session ? totalVolume(session) : 0, groups: sessionGroups(session, groupOf) });
+      week.push(iso > today ? null : { date: iso, volume: session ? totalVolume(session) : 0, groups: calendarGroups(session, groupOf) });
     }
     weeks.push(week);
   }

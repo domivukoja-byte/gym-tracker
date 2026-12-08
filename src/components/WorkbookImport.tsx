@@ -13,7 +13,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Check, FileSpreadsheet, Link2, Upload } from "lucide-react";
 import { api, WorkbookLinkError } from "../lib/api";
 import type { ImportSummary } from "../lib/types";
-import { parseWorkbook, type Sheet, type WorkbookImport } from "../lib/workbook";
+import { parseBackup, parseWorkbook, type Sheet, type WorkbookImport } from "../lib/workbook";
 import { useData } from "../state/store";
 
 type Stage =
@@ -52,12 +52,17 @@ export default function WorkbookImport() {
     setError(null);
     setStage({ kind: "reading" });
     try {
-      if (!/\.xlsx?$/i.test(file.name)) throw new Error("Pick the .xlsx workbook (Excel files only).");
-      // Loaded on demand: the reader is only needed once someone picks a file.
-      const { default: readXlsxFile } = await import("read-excel-file/browser");
-      // The library declares cells as `typeof Date` where it means `Date`.
-      const sheets = (await readXlsxFile(file)) as unknown as Sheet[];
-      const workbook = parseWorkbook(sheets);
+      let workbook: WorkbookImport;
+      if (/\.json$/i.test(file.name)) {
+        workbook = parseBackup(await file.text());
+      } else {
+        if (!/\.xlsx?$/i.test(file.name)) throw new Error("Pick the .xlsx workbook or a .json backup.");
+        // Loaded on demand: the reader is only needed once someone picks a file.
+        const { default: readXlsxFile } = await import("read-excel-file/browser");
+        // The library declares cells as `typeof Date` where it means `Date`.
+        const sheets = (await readXlsxFile(file)) as unknown as Sheet[];
+        workbook = parseWorkbook(sheets);
+      }
       const preview = await api.importWorkbook(workbook, true);
       setStage({ kind: "ready", file: file.name, workbook, preview });
     } catch (e) {
@@ -110,17 +115,17 @@ export default function WorkbookImport() {
 
   return (
     <section className="card p-4">
-      <h2 className="text-sm font-semibold text-white">Import from Excel</h2>
+      <h2 className="text-sm font-semibold text-white">Import workouts</h2>
       <p className="mb-3 text-xs text-stone-500">
-        Pick a <span className="text-stone-400">Gym.xlsx</span> from this device, or paste a OneDrive / SharePoint share
-        link to it. It&rsquo;s a one-off import, not a sync: sessions on the dates in the workbook are replaced by its
+        Pick a <span className="text-stone-400">Gym.xlsx</span> workbook or a <span className="text-stone-400">JSON backup</span> from this device, or paste a OneDrive / SharePoint share
+        link to it. It&rsquo;s a one-off import, not a sync: sessions on the dates in the file are replaced by its
         version; other dates, notes and your own exercises are left alone.
       </p>
 
       <input
         ref={fileInput}
         type="file"
-        accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        accept=".xlsx,.json,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         className="hidden"
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -147,7 +152,7 @@ export default function WorkbookImport() {
         >
           <FileSpreadsheet className="h-6 w-6 text-stone-600" />
           <button className="btn-ghost" onClick={() => fileInput.current?.click()} disabled={busy}>
-            <Upload className="h-4 w-4" /> {busy ? "Reading…" : "Choose workbook"}
+            <Upload className="h-4 w-4" /> {busy ? "Reading…" : "Choose file"}
           </button>
           <p className="text-[11px] text-stone-600">or drop the file here</p>
         </div>

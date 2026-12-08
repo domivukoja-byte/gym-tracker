@@ -54,6 +54,26 @@ netlify env:set APP_USERS 'paketic:a-long-password'
 netlify env:set SESSION_SECRET "$(openssl rand -hex 32)"
 ```
 
+### Taking accounts made on your phone to Netlify
+
+Accounts created in the app (and password or username changes) live in `.data/accounts.json`,
+which is deliberately **not** in Git — so a site deployed from GitHub starts without them. To
+carry them over:
+
+```sh
+npm run accounts:export            # prints APP_USERS with password *hashes* (owner first)
+npm run accounts:export -- --data  # …and writes exports/<name>-backup.json for each account
+```
+
+1. Paste the printed value into the site's `APP_USERS` environment variable (hashed entries look
+   like `name:pbkdf2$…`; people sign in with the same passwords as before). Keep it out of Git.
+2. Set `SESSION_SECRET` there too (people simply sign in again).
+3. Each person's workouts are separate from the account: after signing in on the new site they
+   use Settings → *Import workouts* → choose their `…-backup.json` (the same file Settings →
+   *JSON backup* produces). Importing replaces only the dates in the file.
+
+Plain `name:password` entries still work; hashed and plain entries can be mixed.
+
 Until both are set, sign-in answers 503 explaining what is missing and the app stays signed
 out. Nothing secret is baked into the build, and no session cookie is ever readable by
 JavaScript.

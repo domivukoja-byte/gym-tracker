@@ -8,24 +8,16 @@ import {
   estimate1RM,
   fmtDate,
   fmtKg,
+  historyGroups,
   sessionVolume,
   totalVolume,
   workingSetCount,
 } from "../lib/fitness";
 
-function groupOf(session: Session, exMap: Map<string, { group: keyof typeof GROUP_COLORS }>) {
-  const groups = new Set<string>();
-  for (const it of session.items) {
-    const ex = exMap.get(it.exercise_id);
-    if (ex) groups.add(ex.group);
-  }
-  return [...groups] as (keyof typeof GROUP_COLORS)[];
-}
-
 export default function History() {
   const sessions = useSessions();
   const { data } = useData();
-  const exMap = useMemo(() => new Map((data?.exercises ?? []).map((e) => [e.id, e])), [data]);
+  const groupLookup = useMemo(() => new Map((data?.exercises ?? []).map((e) => [e.id, e.group])), [data]);
 
   const byMonth = useMemo(() => {
     const desc = [...sessions].reverse();
@@ -72,7 +64,7 @@ export default function History() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap gap-1">
-                    {groupOf(s, exMap).map((g) => (
+                    {historyGroups(s, groupLookup).map((g) => (
                       <span key={g} className={`chip ${GROUP_COLORS[g]}`}>
                         {g}
                       </span>

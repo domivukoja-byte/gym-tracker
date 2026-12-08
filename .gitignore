@@ -14,6 +14,7 @@ worker.js
 .wrangler/
 .tmp/
 .data/
+exports/
 
 # OS noise
 .DS_Store

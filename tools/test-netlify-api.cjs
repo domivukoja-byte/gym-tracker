@@ -1197,6 +1197,105 @@ async function main() {
     check("day plans are named alike (Push day, Pull day, Legs day); an old \"Legs\" plan is renamed, custom names are kept");
   }
 
+  // 26. Carrying accounts to another deployment (e.g. Netlify): hashed APP_USERS + the export command.
+  {
+    const { execFileSync } = require("node:child_process");
+    const tmpData = fs.mkdtempSync(path.join(ROOT, ".tmp", "data-"));
+    const exportsDir = path.join(ROOT, "exports");
+    fs.rmSync(exportsDir, { recursive: true, force: true });
+    const savedEnv = { ...process.env };
+    const restore = () => {
+      for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
+      Object.assign(process.env, savedEnv);
+    };
+    const login = (username, password, ip) => call(req("POST", "/api/login", { auth: false, body: { username, password } }), ip);
+    const cookieOf = (res) => (res.headers.get("set-cookie") ?? "").split(";")[0];
+
+    // --- the "local phone": an APP_USERS owner, plus a friend who signed up in the app, plus an owner password change
+    process.env.DATA_DIR = tmpData;
+    process.env.LOCAL_ACCOUNTS = "1";
+    process.env.APP_USERS = `${OWNER}:${OWNER_PASSWORD},${OTHER}:${OTHER_PASSWORD}`;
+    const friendPw = "friend-long-password";
+    const reg = await call(req("POST", "/api/register", { auth: false, body: { username: "friend", password: friendPw } }), "10.5.0.1");
+    assert.equal(reg.status, 201);
+    const friendCookie = cookieOf(reg);
+    const put = await call(req("PUT", "/api/sessions/2026-11-20", { cookie: friendCookie, body: { items: [{ exercise_id: "squat", sets: [{ warmup: false, reps: 5, weight: 90 }] }] } }));
+    assert.equal(put.status, 200);
+    const ownerNewPw = "owner-changed-password";
+    const ownerLogin = await login(OWNER, OWNER_PASSWORD, "10.5.0.2");
+    const pw = await call(req("POST", "/api/account/password", { cookie: cookieOf(ownerLogin), body: { currentPassword: OWNER_PASSWORD, newPassword: ownerNewPw } }));
+    assert.equal(pw.status, 200);
+
+    // --- run the real command
+    const out = execFileSync(process.execPath, [path.join(ROOT, "tools", "export-accounts.cjs"), "--data"], {
+      cwd: ROOT,
+      env: { ...process.env },
+      encoding: "utf8",
+    });
+    const line = out.split("\n").find((l) => l.includes("pbkdf2$") && !l.startsWith(" "));
+    assert.ok(line, "the command prints the APP_USERS value");
+    assert.ok(!out.includes(OWNER_PASSWORD) && !out.includes(ownerNewPw) && !out.includes(friendPw) && !out.includes(OTHER_PASSWORD), "no plain password is ever printed");
+    assert.match(out, new RegExp(`Accounts: ${OWNER} \\(owner\\), ${OTHER}, friend`), "the owner is first, every account is listed");
+    const entries = line.split(",");
+    assert.equal(entries.length, 3);
+    assert.ok(entries[0].startsWith(`${OWNER}:pbkdf2$`), "the owner comes first");
+    assert.ok(fs.existsSync(path.join(exportsDir, "friend-backup.json")), "the friend's workouts were exported");
+    const backup = JSON.parse(fs.readFileSync(path.join(exportsDir, "friend-backup.json"), "utf8"));
+    assert.deepEqual(Object.keys(backup).sort(), ["exercises", "sessions", "templates"], "same shape as Settings → JSON backup");
+    assert.ok(backup.sessions.some((s) => s.date === "2026-11-20"));
+    assert.match(out, /no workouts saved yet/, "an account that never logged anything is skipped, not an error");
+
+    // --- the "Netlify site": no local accounts, no data, only the pasted environment variable
+    const fresh = fs.mkdtempSync(path.join(ROOT, ".tmp", "data-"));
+    process.env.DATA_DIR = fresh;
+    delete process.env.LOCAL_ACCOUNTS;
+    process.env.APP_USERS = line;
+    assert.equal((await login(OWNER, ownerNewPw, "10.5.0.3")).status, 200, "the owner signs in with the changed password");
+    assert.equal((await login(OWNER, OWNER_PASSWORD, "10.5.0.3")).status, 401, "...and not the old one");
+    assert.equal((await login(OTHER, OTHER_PASSWORD, "10.5.0.4")).status, 200);
+    const friendIn = await login("friend", friendPw, "10.5.0.5");
+    assert.equal(friendIn.status, 200, "the account made in the app signs in on the new deployment");
+    assert.equal((await login("friend", "wrong-password-here", "10.5.0.5")).status, 401);
+    assert.equal((await login("friend", friendPw.toUpperCase(), "10.5.0.5")).status, 401);
+    const fb = await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: cookieOf(friendIn) })));
+    assert.equal(fb.body.user.username, "friend");
+    assert.equal(fb.body.user.owner, false);
+    assert.equal(fb.body.sessions.length, 0, "his workouts don't travel with the account…");
+    const ob = await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: cookieOf(await login(OWNER, ownerNewPw, "10.5.0.6")) })));
+    assert.equal(ob.body.user.owner, true, "the first account is still the owner");
+    assert.ok(ob.body.sessions.length >= 12, "…except the owner's built-in history");
+
+    // --- …so the backup restores them, through the ordinary import
+    const dry = await jsonAfter(await call(req("POST", "/api/import?dryRun=1", { cookie: cookieOf(friendIn), body: backup })));
+    assert.equal(dry.res.status, 200);
+    assert.deepEqual(dry.body.sessionsAdded, ["2026-11-20"]);
+    const done = await call(req("POST", "/api/import", { cookie: cookieOf(friendIn), body: backup }));
+    assert.equal(done.status, 200);
+    const after = await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: cookieOf(friendIn) })));
+    assert.deepEqual(after.body.sessions.map((s) => s.date), ["2026-11-20"]);
+    assert.equal(after.body.sessions[0].items[0].sets[0].weight, 90);
+
+    // hashed env accounts behave like any other where accounts can be stored: password change and rename work
+    process.env.LOCAL_ACCOUNTS = "1";
+    const hashedLogin = await login("friend", friendPw, "10.5.0.7");
+    const hashedCookie = cookieOf(hashedLogin);
+    const chg = await call(req("POST", "/api/account/password", { cookie: hashedCookie, body: { currentPassword: friendPw, newPassword: "a-new-friend-password" } }));
+    assert.equal(chg.status, 200, "the password of an account from a hashed APP_USERS entry can be changed");
+    assert.equal((await login("friend", friendPw, "10.5.0.8")).status, 401, "the old password stops working");
+    const nowIn = await login("friend", "a-new-friend-password", "10.5.0.8");
+    assert.equal(nowIn.status, 200, "the new one works");
+    const ren = await call(req("POST", "/api/account/username", { cookie: cookieOf(nowIn), body: { newUsername: "buddy", password: "a-new-friend-password" } }));
+    assert.equal(ren.status, 200, "and it can be renamed");
+    assert.equal((await login("friend", "a-new-friend-password", "10.5.0.9")).status, 401, "the old username is retired");
+    assert.equal((await login("buddy", "a-new-friend-password", "10.5.0.9")).status, 200);
+
+    restore();
+    fs.rmSync(tmpData, { recursive: true, force: true });
+    fs.rmSync(fresh, { recursive: true, force: true });
+    fs.rmSync(exportsDir, { recursive: true, force: true });
+    check("accounts can be carried to another deployment: hashed APP_USERS, owner first, no plain passwords, workouts restorable from the backup");
+  }
+
   console.log(`\n${passed} checks passed.`);
 }
 

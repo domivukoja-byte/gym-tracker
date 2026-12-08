@@ -146,6 +146,21 @@ async function main() {
     check("rejects an empty workbook and a sheet too short to be a log");
   }
 
+  /* ---- 6. a JSON backup (Settings → JSON backup) reads into the same shape ---- */
+  {
+    const backup = W.parseBackup(JSON.stringify({ exercises: seed.exercises, templates: seed.templates, sessions: seed.sessions }));
+    assert.equal(backup.sheet, "JSON backup");
+    assert.deepEqual(backup.exercises, seed.exercises);
+    assert.deepEqual(backup.templates, seed.templates);
+    assert.deepEqual(backup.sessions, seed.sessions);
+    assert.deepEqual(W.parseBackup(JSON.stringify({ exercises: [], sessions: [] })).templates, [], "day plans are optional");
+    assert.throws(() => W.parseBackup("not json"), /valid JSON/);
+    assert.throws(() => W.parseBackup(JSON.stringify({ hello: 1 })), /Gym Tracker backup/);
+    assert.throws(() => W.parseBackup(JSON.stringify([1, 2])), /Gym Tracker backup/);
+    assert.throws(() => W.parseBackup("null"), /Gym Tracker backup/);
+    check("a JSON backup reads into the import shape; other files are refused with a clear message");
+  }
+
   console.log(`\n${passed} checks passed.`);
 }
 

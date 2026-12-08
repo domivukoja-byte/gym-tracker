@@ -10,6 +10,9 @@
  *    - the **first** account listed is the owner: it is the one seeded with the
  *      workbook history in `data/seed.json`.
  *
+ *    A password may also be given already hashed (`username:pbkdf2$…`, as printed by
+ *    `npm run accounts:export`), so accounts can be carried to another deployment
+ *    without writing any password down.
  * 2. Accounts stored by the app: people who signed up, plus any `APP_USERS`
  *    account whose password or username was changed in Settings. They live in
  *    the `accounts` table in Netlify Database or, for a local run
@@ -42,8 +45,10 @@ export interface Account {
   username: string;
   /** Where the credential currently in force comes from (`db` = a stored row: database or local file). */
   source: "env" | "db";
-  /** The plain password for `env`, the stored hash for `db`. Never leaves the server. */
+  /** The plain password for a plain `env` entry; a hash for stored rows and hashed `env` entries. Never leaves the server. */
   secret: string;
+  /** `secret` is a `pbkdf2$…` hash rather than a plain password. */
+  hashed: boolean;
   /** Listed in `APP_USERS` — such an account cannot be deleted from the app. */
   inEnv: boolean;
 }
@@ -65,6 +70,9 @@ export function passwordProblem(password: string): string | null {
   if (password.length > MAX_PASSWORD) return `Password must be at most ${MAX_PASSWORD} characters.`;
   return null;
 }
+
+/** A password in the format `hashPassword` produces. */
+export const isPasswordHash = (value: string): boolean => /^pbkdf2\$\d+\$[0-9a-f]{32}\$[0-9a-f]+$/.test(value);
 
 export function envAccounts(): EnvAccount[] {
   const raw = process.env.APP_USERS ?? "";
@@ -196,6 +204,17 @@ async function deleteRow(username: string): Promise<void> {
   await writeDoc(ROWS_KEY, rows);
 }
 
+/** Every stored row (username, hash), oldest first. */
+async function allRows(): Promise<[string, string][]> {
+  const db = getDb();
+  if (db) {
+    const rows = await db.select({ username: accountsTable.username, passwordHash: accountsTable.passwordHash }).from(accountsTable);
+    return rows.map((r) => [r.username, r.passwordHash]);
+  }
+  if (!localAccounts()) return [];
+  return Object.entries(await localRows()).map(([username, row]) => [username, row.passwordHash]);
+}
+
 export async function findAccount(username: string): Promise<Account | undefined> {
   const name = username.trim().toLowerCase();
   if (!usernameOk(name)) return undefined;
@@ -203,8 +222,10 @@ export async function findAccount(username: string): Promise<Account | undefined
   // An environment account renamed in the app no longer signs in under its old name.
   if (env && name in (await renames())) env = undefined;
   const hash = accountStoreAvailable() ? await rowHash(name) : undefined;
-  if (hash) return { username: name, source: "db", secret: hash, inEnv: Boolean(env) };
-  return env ? { username: name, source: "env", secret: env.password, inEnv: true } : undefined;
+  if (hash) return { username: name, source: "db", secret: hash, hashed: true, inEnv: Boolean(env) };
+  return env
+    ? { username: name, source: "env", secret: env.password, hashed: isPasswordHash(env.password), inEnv: true }
+    : undefined;
 }
 
 /** From `APP_USERS`, either still under that name or renamed in the app. Such accounts can't be deleted. */
@@ -214,7 +235,7 @@ export async function isEnvDerived(acct: Account): Promise<boolean> {
 
 /** Always performs the hashing work, even for an account that does not exist. */
 export async function passwordMatches(acct: Account | undefined, submitted: string): Promise<boolean> {
-  if (acct?.source === "db") return verifyPassword(submitted, acct.secret);
+  if (acct?.hashed) return verifyPassword(submitted, acct.secret);
   if (!acct) {
     // Pay for both kinds of check so a miss is indistinguishable by timing.
     await verifyPassword(submitted, DECOY_HASH);
@@ -310,4 +331,24 @@ export async function removeAccount(acct: Account): Promise<AccountResult> {
     };
   await deleteRow(acct.username);
   return { ok: true };
+}
+
+/**
+ * Every account that can sign in right now, each with a password hash that can be pasted into
+ * `APP_USERS` on another deployment (the owner, whose account holds the built-in history, comes
+ * first). Plain `APP_USERS` passwords are hashed on the way out, so nothing readable is exported.
+ */
+export async function exportableAccounts(): Promise<{ username: string; hash: string }[]> {
+  const renamed = await renames();
+  const found = new Map<string, string>();
+  for (const e of envAccounts()) {
+    if (e.username in renamed) continue; // renamed in the app: continues under its new name below
+    const stored = accountStoreAvailable() ? await rowHash(e.username) : undefined;
+    found.set(e.username, stored ?? (isPasswordHash(e.password) ? e.password : await hashPassword(e.password)));
+  }
+  for (const [username, hash] of await allRows()) if (!found.has(username)) found.set(username, hash);
+  const owner = await ownerUsername();
+  return [...found]
+    .map(([username, hash]) => ({ username, hash }))
+    .sort((a, b) => (a.username === owner ? -1 : b.username === owner ? 1 : 0));
 }
