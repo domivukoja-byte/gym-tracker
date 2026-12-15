@@ -9,6 +9,9 @@ const items = [
   { to: "/settings", label: "Settings", icon: SettingsIcon },
 ];
 
+/** The tabs in bar order, for swiping between them (see SwipeNav). */
+export const TAB_PATHS = items.map((i) => i.to);
+
 function cls(active: boolean) {
   return [
     "flex flex-col items-center gap-0.5 rounded-lg px-2 py-1.5 text-[11px] font-medium transition",

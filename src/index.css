@@ -9,6 +9,8 @@
 
 html {
   color-scheme: dark;
+  /* Sideways swipes switch tabs (SwipeNav); don't let the browser also treat them as Back/Forward. */
+  overscroll-behavior-x: none;
 }
 
 body {

@@ -5,6 +5,7 @@ import { api } from "./lib/api";
 import { DataProvider, useData } from "./state/store";
 import Nav from "./components/Nav";
 import ScrollMemory from "./components/ScrollMemory";
+import SwipeNav from "./components/SwipeNav";
 import { RestTimerBar, RestTimerProvider, useRestTimer } from "./components/RestTimer";
 import Dashboard from "./pages/Dashboard";
 import LogWorkout from "./pages/LogWorkout";
@@ -188,6 +189,7 @@ function Shell() {
   return (
     <div className="min-h-dvh">
       <ScrollMemory />
+      <SwipeNav />
       <Nav />
       <main
         className={`mx-auto w-full max-w-5xl px-4 pt-4 lg:ml-60 lg:pl-6 lg:pr-6 ${
