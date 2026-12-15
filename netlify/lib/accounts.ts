@@ -334,6 +334,19 @@ export async function removeAccount(acct: Account): Promise<AccountResult> {
 }
 
 /**
+ * Every account that can sign in right now (usernames only): the owner first, then A–Z. Used by
+ * the owner's read-only backup download, so nothing about passwords is looked at here.
+ */
+export async function listAccounts(): Promise<string[]> {
+  const renamed = await renames();
+  const names = new Set<string>();
+  for (const e of envAccounts()) if (!(e.username in renamed)) names.add(e.username); // renamed: listed under the new name
+  for (const [username] of await allRows()) names.add(username);
+  const owner = await ownerUsername();
+  return [...names].sort((a, b) => (a === owner ? -1 : b === owner ? 1 : a.localeCompare(b)));
+}
+
+/**
  * Every account that can sign in right now, each with a password hash that can be pasted into
  * `APP_USERS` on another deployment (the owner, whose account holds the built-in history, comes
  * first). Plain `APP_USERS` passwords are hashed on the way out, so nothing readable is exported.

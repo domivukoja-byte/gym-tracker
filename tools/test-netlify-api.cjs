@@ -128,6 +128,8 @@ async function main() {
     ["POST", "/api/fetch-workbook"],
     ["POST", "/api/rest-timer"],
     ["DELETE", "/api/rest-timer"],
+    ["GET", "/api/admin/backups"],
+    ["GET", `/api/admin/backups/${OWNER}`],
   ]) {
     const res = await call(req(method, p, { body: method === "PUT" ? { items: [] } : undefined }));
     assert.equal(res.status, 401, `${method} ${p} should be 401`);
@@ -1075,7 +1077,10 @@ async function main() {
     delete process.env.REST_ALERTS;
     delete process.env.REST_ALERTS_MS_PER_SECOND;
     process.env.PATH = process.env.PATH.split(path.delimiter).slice(1).join(path.delimiter);
-    fs.rmSync(bin, { recursive: true, force: true });
+    // The last cancel starts termux-notification-remove without waiting for it; let it finish
+    // writing its log line before the folder goes, or the removal races it (ENOTEMPTY).
+    await sleep(200);
+    fs.rmSync(bin, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 
   // 24. Data safety: a refresh in the middle of a workout must never cost anyone their history.
@@ -1294,6 +1299,127 @@ async function main() {
     fs.rmSync(fresh, { recursive: true, force: true });
     fs.rmSync(exportsDir, { recursive: true, force: true });
     check("accounts can be carried to another deployment: hashed APP_USERS, owner first, no plain passwords, workouts restorable from the backup");
+  }
+
+  // 27. The owner can download a read-only backup of every account; nobody else can, and nothing can be changed.
+  {
+    const tmpData = fs.mkdtempSync(path.join(ROOT, ".tmp", "data-"));
+    const savedEnv = { ...process.env };
+    const quiet = console.error; // an unreadable document below is logged on purpose
+    console.error = () => undefined;
+    const restore = () => {
+      for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
+      Object.assign(process.env, savedEnv);
+      console.error = quiet;
+    };
+    const login = (username, password, ip) => call(req("POST", "/api/login", { auth: false, body: { username, password } }), ip);
+    const register = (username, password, ip) => call(req("POST", "/api/register", { auth: false, body: { username, password } }), ip);
+    const cookieOf = (res) => (res.headers.get("set-cookie") ?? "").split(";")[0];
+    const get = async (p, cookie_) => jsonAfter(await call(req("GET", p, { cookie: cookie_ })));
+    const fileOf = (u) => path.join(tmpData, `state_${u}.json`);
+    const squat = (weight) => ({ items: [{ exercise_id: "squat", sets: [{ warmup: false, reps: 5, weight }] }] });
+
+    try {
+      process.env.DATA_DIR = tmpData;
+      process.env.LOCAL_ACCOUNTS = "1";
+      process.env.APP_USERS = `${OWNER}:${OWNER_PASSWORD},${OTHER}:${OTHER_PASSWORD}`;
+
+      // A friend who signed up and logged a workout, one whose saved data is damaged, and OTHER, who never opened the app.
+      const friendPw = "friend-long-password";
+      const friendReg = await register("friend", friendPw, "10.6.0.1");
+      assert.equal(friendReg.status, 201);
+      const friend = cookieOf(friendReg);
+      assert.equal((await call(req("PUT", "/api/sessions/2026-11-20", { cookie: friend, body: squat(90) }))).status, 200);
+      const brokenReg = await register("broken", "broken-long-password", "10.6.0.2");
+      assert.equal(brokenReg.status, 201);
+      assert.equal((await call(req("PUT", "/api/sessions/2026-11-21", { cookie: cookieOf(brokenReg), body: squat(50) }))).status, 200);
+      fs.writeFileSync(fileOf("broken"), "{ this is not json");
+      const ownerIn = await login(OWNER, OWNER_PASSWORD, "10.6.0.3");
+      assert.equal(ownerIn.status, 200);
+      let owner = cookieOf(ownerIn);
+      assert.equal((await get("/api/bootstrap", owner)).res.status, 200); // seeds the owner's history
+      const otherIn = await login(OTHER, OTHER_PASSWORD, "10.6.0.4");
+      assert.equal(otherIn.status, 200);
+      const other = cookieOf(otherIn);
+
+      // Nobody but the owner gets in — not even to the list — and the answer is the same for every method.
+      for (const c of [friend, other]) {
+        assert.equal((await get("/api/admin/backups", c)).res.status, 403);
+        assert.equal((await get(`/api/admin/backups/${OWNER}`, c)).res.status, 403);
+        assert.equal((await get("/api/admin/backups/friend", c)).res.status, 403, "not even your own, by this route");
+        assert.equal((await call(req("DELETE", `/api/admin/backups/${OWNER}`, { cookie: c }))).status, 403);
+      }
+      assert.ok(!fs.existsSync(fileOf(OTHER)), "a refused request doesn't open anyone's account either");
+
+      // The owner sees every account, the owner first, then A–Z — and how much each has saved.
+      const list = await get("/api/admin/backups", owner);
+      assert.equal(list.res.status, 200);
+      assert.deepEqual(list.body.accounts.map((a) => a.username), [OWNER, OTHER, "broken", "friend"]);
+      const row = (u) => list.body.accounts.find((a) => a.username === u);
+      assert.equal(row(OWNER).owner, true);
+      assert.equal(row(OWNER).status, "saved");
+      assert.equal(row(OWNER).sessions, seededSessions);
+      assert.equal(row(OWNER).lastSession, seedFile.sessions.map((s) => s.date).sort().at(-1));
+      assert.deepEqual(row("friend"), { username: "friend", owner: false, status: "saved", sessions: 1, lastSession: "2026-11-20" });
+      assert.deepEqual(row(OTHER), { username: OTHER, owner: false, status: "empty", sessions: 0, lastSession: null });
+      assert.equal(row("broken").status, "unreadable", "a damaged document is reported, and doesn't break the list");
+      assert.ok(!fs.existsSync(fileOf(OTHER)), "listing creates nothing for an account that never opened the app");
+      const listed = JSON.stringify(list.body);
+      for (const secret of [OWNER_PASSWORD, OTHER_PASSWORD, friendPw, "pbkdf2"]) assert.ok(!listed.includes(secret), "no passwords or hashes");
+
+      // Downloading is a pure read: the same shape as Settings → JSON backup, the document untouched.
+      const before = fs.readFileSync(fileOf("friend"), "utf8");
+      const backup = await get("/api/admin/backups/friend", owner);
+      assert.equal(backup.res.status, 200);
+      assert.equal(backup.res.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(Object.keys(backup.body).sort(), ["exercises", "sessions", "templates"]);
+      const stored = JSON.parse(before);
+      assert.deepEqual(backup.body, { exercises: stored.exercises, templates: stored.templates, sessions: stored.sessions });
+      assert.equal((await get("/api/admin/backups/FRIEND", owner)).res.status, 200, "usernames are case-insensitive, as at sign-in");
+      assert.equal(fs.readFileSync(fileOf("friend"), "utf8"), before);
+
+      // Nothing can be written through these routes, by any method.
+      for (const method of ["PUT", "POST", "PATCH", "DELETE"])
+        for (const p of ["/api/admin/backups", "/api/admin/backups/friend"]) {
+          const res = await call(req(method, p, { cookie: owner, body: { exercises: [], templates: [], sessions: [] } }));
+          assert.equal(res.status, 405, `${method} ${p}`);
+        }
+      assert.equal(fs.readFileSync(fileOf("friend"), "utf8"), before, "the friend's workouts are exactly as they were");
+
+      // Names are checked, and only workout documents can be addressed.
+      assert.equal((await get(`/api/admin/backups/${OTHER}`, owner)).res.status, 404, "nothing saved yet");
+      assert.ok(!fs.existsSync(fileOf(OTHER)), "...and asking doesn't create it");
+      assert.equal((await get("/api/admin/backups/nobody", owner)).res.status, 404);
+      assert.equal((await get("/api/admin/backups/broken", owner)).res.status, 500, "a damaged document is an error, not an empty backup");
+      for (const bad of ["Bad%20Name!", "..%2Faccounts", "%E0%A4%A", "a%3Ab", "x".repeat(40)])
+        assert.equal((await get(`/api/admin/backups/${bad}`, owner)).res.status, 400, bad);
+      assert.equal((await get("/api/admin/backups/friend/extra", owner)).res.status, 404);
+      assert.equal((await get("/api/admin", owner)).res.status, 404);
+
+      // The point of it all: the friend lost his account, signs up again and imports the file.
+      const againReg = await register("friend2", "friend2-long-password", "10.6.0.5");
+      assert.equal(againReg.status, 201);
+      const again = cookieOf(againReg);
+      assert.equal((await call(req("POST", "/api/import", { cookie: again, body: backup.body }))).status, 200);
+      const restored = await get("/api/bootstrap", again);
+      assert.deepEqual(restored.body.sessions.map((s) => s.date), ["2026-11-20"]);
+      assert.equal(restored.body.sessions[0].items[0].sets[0].weight, 90);
+
+      // A renamed owner is still the owner; the old name is gone from the list.
+      const ren = await call(req("POST", "/api/account/username", { cookie: owner, body: { newUsername: "boss", password: OWNER_PASSWORD } }), "10.6.0.6");
+      assert.equal(ren.status, 200);
+      owner = cookieOf(ren);
+      const after = await get("/api/admin/backups", owner);
+      assert.equal(after.res.status, 200, "the renamed owner keeps access");
+      assert.deepEqual(after.body.accounts.map((a) => a.username), ["boss", OTHER, "broken", "friend", "friend2"]);
+      assert.equal(after.body.accounts[0].owner, true);
+      assert.equal(after.body.accounts[0].sessions, seededSessions, "the owner's history came along");
+      assert.equal((await get("/api/admin/backups", other)).res.status, 403, "still nobody else");
+    } finally {
+      restore();
+      fs.rmSync(tmpData, { recursive: true, force: true });
+    }
+    check("the owner can download a read-only backup of every account (restorable by import); others get 403 and nothing can be written");
   }
 
   console.log(`\n${passed} checks passed.`);

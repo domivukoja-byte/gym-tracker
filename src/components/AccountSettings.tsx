@@ -265,8 +265,11 @@ export default function AccountSettings() {
       <h2 className="text-sm font-semibold text-white">Account</h2>
       <p className="text-xs text-stone-500">
         Signed in as <span className="font-medium text-stone-300">{username}</span>
-        {owner ? " · owner of this tracker" : ""}. Your workouts are stored in the cloud and are private to this
-        account — other accounts never see them.
+        {owner ? " · owner of this tracker" : ""}. Your workouts are stored in the cloud and other accounts never
+        see them.{" "}
+        {owner
+          ? "As the owner, you can download a read-only backup of every account (above)."
+          : "The tracker's owner can download a read-only backup of them, so they can be restored if you ever lose access."}
       </p>
 
       <div className="mt-3 flex flex-wrap gap-2">

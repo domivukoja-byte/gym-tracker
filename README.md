@@ -29,10 +29,11 @@ APP_USERS=paketic:my-password,alex:another-long-one
 | **Other accounts** | get the same exercise catalogue and day plans, and start with no history |
 | **Changing a password** | retires the sessions that account had, and only those |
 | **Removing an account** | its sessions stop working; its stored workouts stay in Blobs |
+| **Backups** | the owner can download a read-only copy of any account's workouts (Settings → Backups of every account) |
 
 Each account reads and writes its own document (`state:paketic`), so no one can reach
 anyone else's workouts: the API takes the username from the **signed cookie**, never from
-the request.
+the request. The one exception is the owner's backup download, which can only read.
 
 ## Deploying
 
@@ -175,4 +176,6 @@ when someone opens the import card.
   **and** per account (in-memory, so best effort on serverless — choose long passwords).
 - State-changing requests must be same-origin; every response is `private, no-store`.
 - Workouts are read and written under the signed-in username only, so one account can never
-  address another's data.
+  address another's data. The only exception: the owner (first `APP_USERS` account) can
+  *download* any account's backup at `GET /api/admin/backups[/<name>]` — every other method is
+  refused, and other accounts get 403.

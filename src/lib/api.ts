@@ -1,6 +1,16 @@
 /** Thin JSON API client. 401s bubble up as AuthError so the app can show sign-in. */
 
-import type { AccountInfo, AuthInfo, Bootstrap, Exercise, ImportSummary, Session, WhoAmI } from "./types";
+import type {
+  AccountBackupInfo,
+  AccountInfo,
+  AuthInfo,
+  BackupFile,
+  Bootstrap,
+  Exercise,
+  ImportSummary,
+  Session,
+  WhoAmI,
+} from "./types";
 import type { WorkbookImport } from "./workbook";
 
 /** The link couldn't be turned into a workbook; `detail` lists what each download attempt answered. */
@@ -107,6 +117,11 @@ export const api = {
     }),
   deleteAccount: (password: string) =>
     req<{ ok: true }>("/api/account", { method: "DELETE", body: JSON.stringify({ password }) }),
+
+  /** Owner only: every account and how much it has saved. */
+  accountBackups: () => req<{ accounts: AccountBackupInfo[] }>("/api/admin/backups"),
+  /** Owner only: a read-only copy of one account's workouts, as a JSON backup. */
+  accountBackup: (username: string) => req<BackupFile>(`/api/admin/backups/${encodeURIComponent(username)}`),
 
   logout: async (): Promise<void> => {
     await fetch("/api/logout", { method: "POST" }).catch(() => undefined);

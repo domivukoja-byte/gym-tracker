@@ -95,7 +95,7 @@ function SignIn() {
         <h1 className="text-2xl font-bold text-white">Gym Tracker</h1>
         <p className="mt-1 max-w-sm text-sm text-stone-400">
           {registering
-            ? "Create an account — your workouts stay private to it."
+            ? "Create an account — other users never see your workouts (the tracker's owner can download a backup copy for you)."
             : "Your workouts, sets and 1RM progress — synced to the cloud."}
         </p>
       </div>

@@ -9,7 +9,8 @@
  *   see `lib/accounts.ts`); people can sign up from the login screen and
  *   change their username or password, or delete their account, in Settings;
  * - storage is one JSON document per account (see `lib/state.ts`) in Netlify
- *   Blobs, so no one can reach another account's workouts;
+ *   Blobs, so no one can reach another account's workouts — except the owner,
+ *   who can download (never change) a backup of any account at `/api/admin/*`;
  * - responses are private/no-store and mutations must be same-origin;
  * - `/api/import` merges a workbook the browser parsed (see
  *   `src/lib/workbook.ts`); `/api/fetch-workbook` downloads a workbook from a
@@ -32,6 +33,7 @@ import {
   updateExercise,
   stateKey,
   updateTemplate,
+  type AppState,
   type Result,
 } from "../lib/state";
 import { deleteDoc, readDoc, withLock, writeDoc } from "../lib/store";
@@ -43,6 +45,7 @@ import {
   envAccounts,
   findAccount,
   isEnvDerived,
+  listAccounts,
   ownerUsername,
   passwordFingerprint,
   passwordMatches,
@@ -51,6 +54,7 @@ import {
   renameAccount,
   renameProblem,
   setPassword,
+  usernameOk,
   type Account,
 } from "../lib/accounts";
 import {
@@ -253,6 +257,76 @@ async function deleteAccount(request: Request, context: Context | undefined, acc
   return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
 }
 
+/* ---------------- owner: read-only backups of every account ---------------- */
+
+const isWorkoutDoc = (doc: AppState | null): doc is AppState =>
+  !!doc && Array.isArray(doc.exercises) && Array.isArray(doc.templates) && Array.isArray(doc.sessions);
+
+/**
+ * The owner (first `APP_USERS` account) can download a backup of any account, so someone who
+ * loses access can get their history back: they sign up again and use Settings → Import workouts.
+ *
+ * Read-only by design: only GET is answered, and documents are read directly — not through
+ * `loadState`, which would create a missing one. Nothing here can change anyone's data.
+ */
+async function adminRoutes(request: Request, user: string, pathname: string): Promise<Response> {
+  const owner = await ownerUsername();
+  if (!owner || user !== owner)
+    return json({ error: "Only the owner of this tracker can download other accounts' backups." }, 403);
+  if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+
+  if (pathname === "/api/admin/backups") {
+    const accounts: {
+      username: string;
+      owner: boolean;
+      /** `empty`: never opened the app, so nothing is saved yet. */
+      status: "saved" | "empty" | "unreadable";
+      sessions: number;
+      lastSession: string | null;
+    }[] = [];
+    for (const username of await listAccounts()) {
+      let status: "saved" | "empty" | "unreadable" = "empty";
+      let doc: AppState | null = null;
+      try {
+        const got = await readDoc<AppState>(stateKey(username));
+        if (isWorkoutDoc(got)) {
+          doc = got;
+          status = "saved";
+        } else if (got) status = "unreadable";
+      } catch (e) {
+        status = "unreadable";
+        console.error("admin backups: can't read", stateKey(username), e);
+      }
+      accounts.push({
+        username,
+        owner: username === owner,
+        status,
+        sessions: doc ? doc.sessions.length : 0,
+        lastSession: doc ? doc.sessions.reduce<string | null>((m, s) => (m === null || s.date > m ? s.date : m), null) : null,
+      });
+    }
+    return json({ accounts });
+  }
+
+  const one = /^\/api\/admin\/backups\/([^/]+)$/.exec(pathname);
+  if (one) {
+    let name = "";
+    try {
+      name = decodeURIComponent(one[1]).trim().toLowerCase();
+    } catch {
+      /* malformed escape: rejected below */
+    }
+    if (!usernameOk(name)) return json({ error: "Invalid username" }, 400);
+    const doc = await readDoc<AppState>(stateKey(name));
+    if (!doc) return json({ error: `“${name}” has no saved workouts.` }, 404);
+    if (!isWorkoutDoc(doc)) return json({ error: `The saved data of “${name}” can't be read.` }, 500);
+    // The same shape as Settings → JSON backup, which Settings → Import workouts restores.
+    return json({ exercises: doc.exercises, templates: doc.templates, sessions: doc.sessions });
+  }
+
+  return json({ error: "Not found" }, 404);
+}
+
 export default async function handler(request: Request, context: Context): Promise<Response> {
   try {
     return await route(request, context);
@@ -293,6 +367,8 @@ async function route(request: Request, context: Context): Promise<Response> {
   // that don't touch the document and can be slow stay outside the queue.
   if (pathname === "/api/fetch-workbook" || pathname === "/api/rest-timer")
     return signedInRoutes(request, context, secret, signedIn, pathname);
+  // The owner's backup download only reads other accounts' documents, never its own.
+  if (pathname === "/api/admin" || pathname.startsWith("/api/admin/")) return adminRoutes(request, signedIn.user, pathname);
   return withLock(`account:${signedIn.user}`, () => signedInRoutes(request, context, secret, signedIn, pathname));
 }
 

@@ -80,6 +80,23 @@ export interface WhoAmI {
   owner: boolean;
 }
 
+/** GET /api/admin/backups (owner only) — one row per account. */
+export interface AccountBackupInfo {
+  username: string;
+  owner: boolean;
+  /** `empty`: the account never opened the app, so nothing is saved yet. */
+  status: "saved" | "empty" | "unreadable";
+  sessions: number;
+  lastSession: string | null;
+}
+
+/** A JSON backup: the same shape as Settings → JSON backup, restored by Settings → Import workouts. */
+export interface BackupFile {
+  exercises: Exercise[];
+  templates: Template[];
+  sessions: Session[];
+}
+
 export interface Bootstrap {
   exercises: Exercise[];
   templates: Template[];

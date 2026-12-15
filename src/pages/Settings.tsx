@@ -4,6 +4,8 @@ import { useData, useSessions } from "../state/store";
 import { defaultRestSeconds, setDefaultRestSeconds } from "../components/RestTimer";
 import WorkbookImport from "../components/WorkbookImport";
 import AccountSettings from "../components/AccountSettings";
+import AdminBackups from "../components/AdminBackups";
+import { download } from "../lib/download";
 
 const REST_CHOICES = [60, 90, 120, 180, 240];
 
@@ -27,16 +29,6 @@ async function copyText(text: string): Promise<boolean> {
       return false;
     }
   }
-}
-
-function download(filename: string, mime: string, content: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 export default function Settings() {
@@ -118,6 +110,8 @@ export default function Settings() {
       </section>
 
       <WorkbookImport />
+
+      {data?.user?.owner && <AdminBackups />}
 
       <AccountSettings />
 
