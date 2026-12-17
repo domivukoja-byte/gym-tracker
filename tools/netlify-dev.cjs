@@ -172,7 +172,25 @@ async function main() {
   });
 
   const HOST = process.env.HOST || "127.0.0.1";
+  // `npm run sync` must not write while the app runs on the same data: tell it we are running.
+  const pidFile = path.join(process.env.DATA_DIR, ".server.pid");
+  const removePidFile = () => {
+    try {
+      if (fs.readFileSync(pidFile, "utf8").trim() === String(process.pid)) fs.rmSync(pidFile, { force: true });
+    } catch {
+      /* already gone */
+    }
+  };
+  process.on("exit", removePidFile);
+  // `gymstop` / `gymupdate` stop the app with SIGTERM; exiting this way removes the pid file too.
+  for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => process.exit(0));
   server.listen(PORT, HOST, () => {
+    try {
+      fs.mkdirSync(process.env.DATA_DIR, { recursive: true });
+      fs.writeFileSync(pidFile, String(process.pid));
+    } catch (e) {
+      console.warn(`couldn't write ${pidFile}: ${e instanceof Error ? e.message : e}`);
+    }
     console.log(`listening on http://localhost:${PORT}${HOST === "127.0.0.1" ? "" : ` (host ${HOST})`}`);
   });
 }

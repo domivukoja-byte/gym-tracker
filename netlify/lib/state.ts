@@ -59,7 +59,35 @@ export interface AppState {
   exercises: Exercise[];
   templates: Template[];
   sessions: Session[];
+  /** When each item last changed. Stored beside the data, never sent to the app (see ChangeTimes). */
+  changed?: ChangeTimes;
 }
+
+/**
+ * When each workout (by date), exercise and day plan (by id) last changed, as ISO times. The
+ * phone ⇄ site sync uses them: when the same item was edited in both places, the newer edit wins.
+ * Deleting an item drops its time; items from before this was added simply have none.
+ */
+export interface ChangeTimes {
+  sessions?: Record<string, string>;
+  exercises?: Record<string, string>;
+  templates?: Record<string, string>;
+}
+
+/** Records that an item was just changed. */
+function touch(state: AppState, kind: keyof ChangeTimes, key: string): void {
+  const changed = (state.changed ??= {});
+  (changed[kind] ??= {})[key] = new Date().toISOString();
+}
+
+/** Forgets the change time of a deleted item. */
+function forget(state: AppState, kind: keyof ChangeTimes, key: string): void {
+  const times = state.changed?.[kind];
+  if (times) delete times[key];
+}
+
+/** Items are built by this module in a fixed key order, so their JSON compares content exactly. */
+const sameItem = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 export type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string };
 
@@ -230,15 +258,23 @@ export async function saveSession(user: string, date: string, body: unknown): Pr
   }
 
   // Same rule as the Worker: an empty payload clears the day.
+  const previous = state.sessions.find((s) => s.date === date);
   state.sessions = state.sessions.filter((s) => s.date !== date);
+  let next: Session | undefined;
   if (items.length > 0) {
-    state.sessions.push({
+    next = {
       date,
       template_id: typeof p.template_id === "string" ? p.template_id : null,
       notes: typeof p.notes === "string" ? p.notes : null,
       items,
-    });
+    };
+    state.sessions.push(next);
     state.sessions.sort((a, b) => a.date.localeCompare(b.date));
+  }
+  // An autosave that changed nothing keeps the day's change time.
+  if (!sameItem(previous, next)) {
+    if (next) touch(state, "sessions", date);
+    else forget(state, "sessions", date);
   }
 
   await writeDoc(stateKey(user), state);
@@ -249,6 +285,7 @@ export async function deleteSession(user: string, date: string): Promise<Result<
   if (!dateOk(date)) return fail(400, "Bad date");
   const state = await loadState(user);
   state.sessions = state.sessions.filter((s) => s.date !== date);
+  forget(state, "sessions", date);
   await writeDoc(stateKey(user), state);
   return ok(null);
 }
@@ -282,6 +319,7 @@ export async function createExercise(user: string, body: unknown): Promise<Resul
     working_sets: clampInt(b.working_sets, 1, 12, 4),
     order_index: maxOrder + 1,
   });
+  touch(state, "exercises", id);
 
   await writeDoc(stateKey(user), state);
   return ok({ id });
@@ -295,12 +333,14 @@ export async function updateExercise(user: string, id: string, body: unknown): P
   const state = await loadState(user);
   const cur = state.exercises.find((e) => e.id === id);
   if (!cur) return fail(404, "Not found");
+  const before = { ...cur };
 
   if (typeof b.name === "string" && b.name.trim()) cur.name = b.name.trim().slice(0, 80);
   if (GROUPS.has(String(b.muscle_group))) cur.group = b.muscle_group as MuscleGroup;
   if (FORMULAS.has(String(b.formula))) cur.formula = b.formula as FormulaKey;
   cur.warmup_slots = clampInt(b.warmup_slots, 0, 6, cur.warmup_slots);
   cur.working_sets = clampInt(b.working_sets, 1, 12, cur.working_sets);
+  if (!sameItem(before, cur)) touch(state, "exercises", id);
 
   await writeDoc(stateKey(user), state);
   return ok(null);
@@ -313,10 +353,13 @@ export async function deleteExercise(user: string, id: string): Promise<Result<n
   if (used) return fail(409, "Exercise has logged history; it cannot be deleted.");
 
   state.exercises = state.exercises.filter((e) => e.id !== id);
-  state.templates = state.templates.map((t) => ({
-    ...t,
-    items: t.items.filter((i) => i.exercise_id !== id),
-  }));
+  forget(state, "exercises", id);
+  state.templates = state.templates.map((t) => {
+    const items = t.items.filter((i) => i.exercise_id !== id);
+    if (items.length === t.items.length) return t;
+    touch(state, "templates", t.id);
+    return { ...t, items };
+  });
 
   await writeDoc(stateKey(user), state);
   return ok(null);
@@ -347,6 +390,7 @@ export async function createTemplate(user: string, body: unknown): Promise<Resul
     name: b.name.trim().slice(0, 60),
     items: readTemplateItems(b.items),
   });
+  touch(state, "templates", id);
 
   await writeDoc(stateKey(user), state);
   return ok({ id });
@@ -360,9 +404,11 @@ export async function updateTemplate(user: string, id: string, body: unknown): P
   const state = await loadState(user);
   const cur = state.templates.find((t) => t.id === id);
   if (!cur) return fail(404, "Not found");
+  const before = { ...cur };
 
   if (typeof b.name === "string" && b.name.trim()) cur.name = b.name.trim().slice(0, 60);
   if (Array.isArray(b.items)) cur.items = readTemplateItems(b.items);
+  if (!sameItem(before, cur)) touch(state, "templates", id);
 
   await writeDoc(stateKey(user), state);
   return ok(null);
@@ -372,6 +418,7 @@ export async function deleteTemplate(user: string, id: string): Promise<Result<n
   if (!slugOk(id)) return fail(400, "Bad id");
   const state = await loadState(user);
   state.templates = state.templates.filter((t) => t.id !== id);
+  forget(state, "templates", id);
   await writeDoc(stateKey(user), state);
   return ok(null);
 }
@@ -478,6 +525,8 @@ export async function importWorkbook(user: string, body: unknown, dryRun: boolea
 
   const state = await loadState(user);
   const stateSessions = state.sessions;
+  const exercisesBefore = new Set(state.exercises.map((e) => e.id));
+  const templatesBefore = new Set(state.templates.map((t) => t.id));
   const byId = new Map(state.exercises.map((e) => [e.id, e]));
   const byName = new Map(state.exercises.map((e) => [e.name.trim().toLowerCase(), e]));
   const idMap = new Map<string, string>();
@@ -562,6 +611,10 @@ export async function importWorkbook(user: string, body: unknown, dryRun: boolea
 
   if (!dryRun) {
     const replaced = new Set(incomingSessions.map((s) => s.date));
+    for (const s of incomingSessions)
+      if (!sameItem(stateSessions.find((x) => x.date === s.date), s)) touch(state, "sessions", s.date);
+    for (const e of state.exercises) if (!exercisesBefore.has(e.id)) touch(state, "exercises", e.id);
+    for (const t of state.templates) if (!templatesBefore.has(t.id)) touch(state, "templates", t.id);
     state.sessions = [...stateSessions.filter((s) => !replaced.has(s.date)), ...incomingSessions].sort(
       (a, b) => a.date.localeCompare(b.date),
     );

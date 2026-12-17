@@ -11,6 +11,8 @@
  * - storage is one JSON document per account (see `lib/state.ts`) in Netlify
  *   Blobs, so no one can reach another account's workouts — except the owner,
  *   who can download (never change) a backup of any account at `/api/admin/*`;
+ * - `/api/sync` lets the owner's phone copy every account's data both ways
+ *   between its local server and this site (`tools/sync.cjs`, key: SYNC_SECRET);
  * - responses are private/no-store and mutations must be same-origin;
  * - `/api/import` merges a workbook the browser parsed (see
  *   `src/lib/workbook.ts`); `/api/fetch-workbook` downloads a workbook from a
@@ -37,6 +39,8 @@ import {
   type Result,
 } from "../lib/state";
 import { deleteDoc, readDoc, withLock, writeDoc } from "../lib/store";
+import { checkSyncData, exportSnapshot, fingerprint, importData, SYNC_FORMAT, SYNC_VERSION } from "../lib/sync";
+import { digestMatches } from "../lib/crypto";
 import { downloadWorkbook } from "../lib/remoteWorkbook";
 import { cancelRest, restAlertsAvailable, scheduleRest } from "../lib/restAlerts";
 import {
@@ -327,6 +331,72 @@ async function adminRoutes(request: Request, user: string, pathname: string): Pr
   return json({ error: "Not found" }, 404);
 }
 
+/* ---------------- phone ⇄ site sync (tools/sync.cjs) ---------------- */
+
+/** Netlify refuses bodies above ~6 MB; stay clear of it with a clear message. */
+const MAX_SYNC_BYTES = 5_500_000;
+
+/**
+ * The phone's sync reads (GET) and replaces (PUT) every account's data here. It is not a browser
+ * route: it takes no cookie, only `Authorization: Bearer <SYNC_SECRET>`, so cross-site requests
+ * can't use it. Off unless SYNC_SECRET (at least 32 characters) is set on the site.
+ */
+async function syncRoute(request: Request, context: Context): Promise<Response> {
+  // `sync: true` tells the phone this site has sync (an older version answers 401 "Sign in required").
+  const refuse = (error: string, status: number) => json({ error, sync: true }, status);
+  const expected = process.env.SYNC_SECRET ?? "";
+  if (!expected) return refuse("Sync isn't set up on this site: SYNC_SECRET is missing from its environment variables.", 503);
+  if (expected.length < 32)
+    return refuse("SYNC_SECRET on the site is too short: use at least 32 characters (e.g. 64 random hex digits).", 503);
+
+  const key = `sync|${clientIp(context)}`;
+  const { blocked, retryAfter } = throttleState(key);
+  if (blocked) return json({ error: `Too many attempts. Try again in ${retryAfter}s.`, sync: true }, 429, { "Retry-After": String(retryAfter) });
+  const token = /^Bearer\s+(\S+)\s*$/i.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
+  if (!token || !(await digestMatches(token, expected))) {
+    noteFailure(key);
+    return refuse("The sync key doesn't match this site's SYNC_SECRET.", 401);
+  }
+  clearFailures(key);
+
+  if (request.method === "GET")
+    return withLock("sync", async () => {
+      const snapshot = await exportSnapshot();
+      return json({ ...snapshot, fingerprint: await fingerprint(snapshot) });
+    });
+
+  if (request.method === "PUT") {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).length > MAX_SYNC_BYTES) return json({ error: "Too much data for one sync request." }, 413);
+    let payload: { format?: unknown; version?: unknown; basedOn?: unknown; data?: unknown } | null = null;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      /* answered below */
+    }
+    if (!payload || payload.format !== SYNC_FORMAT || typeof payload.basedOn !== "string")
+      return json({ error: "Bad sync request." }, 400);
+    if (payload.version !== SYNC_VERSION)
+      return json({ error: `The phone and the site run different versions of the sync (${String(payload.version)} and ${SYNC_VERSION}). Update both, then sync again.` }, 409);
+    const data = checkSyncData(payload.data);
+    if (typeof data === "string") return json({ error: `Refused: ${data}` }, 400);
+    const basedOn = payload.basedOn;
+
+    return withLock("sync", async () => {
+      // Someone may have saved a workout here since the phone read the data: then start over.
+      const current = await exportSnapshot();
+      if ((await fingerprint(current)) !== basedOn)
+        return json({ error: "Something changed on the site during the sync. Nothing was changed — sync again." }, 409);
+      if (Object.keys(data.accounts).length > 0 && !current.accountStore)
+        return refuse("This site has no account storage (Netlify Database), so accounts can't be synced to it.", 503);
+      const done = await importData(data, current);
+      return json({ ok: true, ...done, fingerprint: await fingerprint(data) });
+    });
+  }
+
+  return json({ error: "Method not allowed" }, 405);
+}
+
 export default async function handler(request: Request, context: Context): Promise<Response> {
   try {
     return await route(request, context);
@@ -339,6 +409,9 @@ export default async function handler(request: Request, context: Context): Promi
 
 async function route(request: Request, context: Context): Promise<Response> {
   const { pathname } = new URL(request.url);
+
+  // The phone's sync authenticates with its own key, never a cookie, so the browser CSRF check doesn't apply.
+  if (pathname === "/api/sync") return syncRoute(request, context);
 
   // CSRF first: state-changing requests must be same-origin, signed in or not.
   if (!sameOrigin(request)) return json({ error: "Forbidden origin" }, 403);

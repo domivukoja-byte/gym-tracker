@@ -14,7 +14,8 @@ storage and API.
 
 ## Accounts
 
-Every account lives in one environment variable — no database, no sign-up screen:
+Accounts come from one environment variable, plus anyone who signs up in the app (stored in
+Netlify Database, or `.data/accounts.json` on a local run):
 
 ```sh
 APP_USERS=paketic:my-password,alex:another-long-one
@@ -46,6 +47,7 @@ Site configuration → Environment variables, both **secret**:
 | --- | --- |
 | `APP_USERS` | the sign-in accounts, e.g. `paketic:a-long-password` — format above |
 | `SESSION_SECRET` | random string used to sign session cookies (`openssl rand -hex 32`) |
+| `SYNC_SECRET` | optional: the key the phone's sync uses (see *Syncing the phone and the site*) |
 
 `.env` is read by the local dev server only and is git-ignored — **Netlify uses the site's
 environment variables, not the file**. From the CLI:
@@ -74,6 +76,40 @@ npm run accounts:export -- --data  # …and writes exports/<name>-backup.json fo
    *JSON backup* produces). Importing replaces only the dates in the file.
 
 Plain `name:password` entries still work; hashed and plain entries can be mixed.
+
+### Syncing the phone and the site
+
+The phone's local app and the site each keep their own data. `npm run sync` (run it with the
+app stopped; `gymupdate` can do it for you) makes them identical again, for every account:
+
+1. it downloads everything from the site — accounts (salted hashes only) and all workouts;
+2. it combines that with the phone's `.data`;
+3. it uploads the result to the site, then writes it on the phone.
+
+Nothing goes through GitHub and no build is triggered. Set it up once:
+
+```sh
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # a new key
+```
+
+- in the phone's `.env`: `SYNC_URL=https://<your-site>.netlify.app` and `SYNC_SECRET=<the key>`;
+- on Netlify: the environment variable `SYNC_SECRET` with the same key, then deploy again.
+
+How the two places are combined (`netlify/lib/syncMerge.ts`):
+
+| | |
+| --- | --- |
+| **Changed in one place** | copied to the other — new or edited workouts, deletions, new accounts, password changes, renames |
+| **Changed in both** | the newer edit wins (every workout, exercise and day plan records when it last changed); without times, the phone's version wins. The other version is saved in `.data/sync/conflicts/` |
+| **Deleted in one, edited in the other** | the edited version is kept — except a deleted account, which stays deleted (its other workouts go to the conflicts folder) |
+| **Same new username in both** | the sync stops and changes nothing: it could be two different people |
+| **Data missing that the app can't delete** | e.g. accounts gone but their workouts still there (the database was unreachable): the sync stops instead of deleting them elsewhere |
+| **First sync** | everything from both places is combined, so something deleted in only one place comes back once |
+
+The phone remembers what both looked like after the last sync (`.data/sync/last-sync.json`);
+that is how it tells a deletion from something new. Before each sync, copies of both places go
+to `.data/sync/backups/` (the newest 10 of each). If the site changes during a sync, the upload
+is refused and nothing is changed — run it again.
 
 Until both are set, sign-in answers 503 explaining what is missing and the app stays signed
 out. Nothing secret is baked into the build, and no session cookie is ever readable by
@@ -104,7 +140,8 @@ The parser (`src/lib/workbook.ts`) is pinned to the extractor that produces `dat
 npm install
 npm run typecheck    # tsc --noEmit
 npm run build        # dist/ — the SPA
-npm test             # API suite, then the workbook-parser parity suite
+npm test             # API suite, workbook-parser parity, logging, and the phone ⇄ site sync
+npm run sync         # sync this phone's data with the site (app stopped; see above)
 npm run seed         # re-extract the seed from Gym.xlsx (Python + openpyxl)
 ```
 
@@ -155,6 +192,8 @@ link"); links limited to your organisation can't be fetched, so download those a
 - `netlify/lib/session.ts` — signed session cookies, CSRF and the sign-in throttle
 - `netlify/lib/state.ts` — the data model, one document per account
 - `netlify/lib/store.ts` — Blobs, with a per-account file fallback for local runs
+- `netlify/lib/sync.ts` / `syncMerge.ts` — the phone ⇄ site sync: reading and writing a place's data, and combining two
+- `tools/sync.cjs` — `npm run sync`, the phone's side of it
 - `src/lib/workbook.ts` — reads a workbook grid into app data (pure; no spreadsheet library)
 - `src/components/WorkbookImport.tsx` — the Settings import card
 - `data/seed.json` — Excel history export
@@ -179,3 +218,7 @@ when someone opens the import card.
   address another's data. The only exception: the owner (first `APP_USERS` account) can
   *download* any account's backup at `GET /api/admin/backups[/<name>]` — every other method is
   refused, and other accounts get 403.
+- `/api/sync` (the phone's sync) reads and replaces every account's data, so it only answers
+  `Authorization: Bearer <SYNC_SECRET>` — never a cookie, so no signed-in browser or other
+  site can use it — and is off until `SYNC_SECRET` (at least 32 characters) is set. Wrong keys
+  are throttled; the key only travels over https. Keep it as secret as `SESSION_SECRET`.

@@ -57,10 +57,18 @@ function localFile(key: string): string {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export async function readDoc<T>(key: string): Promise<T | null> {
+export async function readDoc<T>(key: string, options: { strong?: boolean } = {}): Promise<T | null> {
   const store = blobsStore();
   if (store) {
-    const value = await store.get(key, { type: "json" });
+    let value: unknown;
+    try {
+      // `strong`: read the latest write even if it was made moments ago elsewhere (the sync needs that).
+      value = await store.get(key, { type: "json", ...(options.strong ? { consistency: "strong" as const } : {}) });
+    } catch (e) {
+      if (!options.strong || (e as Error)?.name !== "BlobsConsistencyError") throw e;
+      console.warn(`netlify blobs: strong reads unavailable, reading ${key} normally`);
+      value = await store.get(key, { type: "json" });
+    }
     return (value as T | null) ?? null;
   }
   const { readFile } = await import("node:fs/promises");
@@ -130,6 +138,29 @@ export async function deleteDoc(key: string): Promise<void> {
   }
   const { rm } = await import("node:fs/promises");
   await rm(localFile(key), { force: true });
+}
+
+/** Every stored key that starts with `prefix` (e.g. `state:` for every account's workouts). */
+export async function listKeys(prefix: string): Promise<string[]> {
+  const store = blobsStore();
+  if (store) {
+    const { blobs: found } = await store.list({ prefix });
+    return found.map((b) => b.key).sort();
+  }
+  const { readdir } = await import("node:fs/promises");
+  let names: string[];
+  try {
+    names = await readdir(dataDir());
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw e;
+  }
+  // Files are named after their key (see localFile); temporary `.tmp` files and backups/ are not documents.
+  const filePrefix = prefix.replace(/[^a-z0-9._-]/gi, "_");
+  return names
+    .filter((n) => n.startsWith(filePrefix) && n.endsWith(".json") && n.length > filePrefix.length + 5)
+    .map((n) => prefix + n.slice(filePrefix.length, -5))
+    .sort();
 }
 
 const locks = new Map<string, Promise<unknown>>();

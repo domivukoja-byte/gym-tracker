@@ -95,7 +95,7 @@ export function envAccounts(): EnvAccount[] {
 /** Where renamed `APP_USERS` accounts are remembered: old environment name -> current name. */
 const RENAMES_KEY = "account-renames";
 type Renames = Record<string, string>;
-const renames = async (): Promise<Renames> => (await readDoc<Renames>(RENAMES_KEY)) ?? {};
+const renames = async (strong = false): Promise<Renames> => (await readDoc<Renames>(RENAMES_KEY, { strong })) ?? {};
 
 /** The first configured account — the one the workbook history belongs to, under its current name. */
 export async function ownerUsername(): Promise<string | null> {
@@ -331,6 +331,89 @@ export async function removeAccount(acct: Account): Promise<AccountResult> {
     };
   await deleteRow(acct.username);
   return { ok: true };
+}
+
+/**
+ * Every account the app has stored (database row or local file), with its timestamps — for the
+ * phone ⇄ site sync. Only salted hashes, never a password.
+ */
+export interface StoredRow {
+  passwordHash: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const iso = (d: Date | string, what: string): string => {
+  const date = d instanceof Date ? d : new Date(d);
+  if (Number.isNaN(date.getTime())) throw new Error(`The stored account ${what} has an invalid date.`);
+  return date.toISOString();
+};
+
+export async function storedRows(): Promise<Record<string, StoredRow>> {
+  const out: Record<string, StoredRow> = {};
+  const db = getDb();
+  if (db) {
+    const rows = await db
+      .select({
+        username: accountsTable.username,
+        passwordHash: accountsTable.passwordHash,
+        createdAt: accountsTable.createdAt,
+        updatedAt: accountsTable.updatedAt,
+      })
+      .from(accountsTable);
+    for (const r of rows)
+      out[r.username] = { passwordHash: r.passwordHash, createdAt: iso(r.createdAt, r.username), updatedAt: iso(r.updatedAt, r.username) };
+    return out;
+  }
+  if (!localAccounts()) return out;
+  for (const [username, r] of Object.entries(await localRows()))
+    out[username] = { passwordHash: r.passwordHash, createdAt: iso(r.createdAt, username), updatedAt: iso(r.updatedAt, username) };
+  return out;
+}
+
+const sameRow = (a: StoredRow | undefined, b: StoredRow | undefined): boolean =>
+  !!a && !!b && a.passwordHash === b.passwordHash && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt;
+
+/**
+ * Makes the stored accounts exactly `next` (sync): rows that differ are written with their own
+ * timestamps, rows missing from `next` are deleted. New and changed rows go first, deletions last.
+ */
+export async function replaceStoredRows(next: Record<string, StoredRow>): Promise<{ written: number; deleted: number }> {
+  const current = await storedRows();
+  const changed = Object.keys(next).filter((u) => !sameRow(current[u], next[u]));
+  const gone = Object.keys(current).filter((u) => !(u in next));
+  if (!changed.length && !gone.length) return { written: 0, deleted: 0 };
+  if (!accountStoreAvailable()) throw new Error("This server has no account storage (Netlify Database), so accounts can't be synced to it.");
+
+  const db = getDb();
+  if (db) {
+    for (const username of changed) {
+      const row = next[username];
+      const values = {
+        passwordHash: row.passwordHash,
+        createdAt: new Date(row.createdAt),
+        updatedAt: new Date(row.updatedAt),
+      };
+      await db
+        .insert(accountsTable)
+        .values({ username, ...values })
+        .onConflictDoUpdate({ target: accountsTable.username, set: values });
+    }
+    for (const username of gone) await db.delete(accountsTable).where(eq(accountsTable.username, username));
+    return { written: changed.length, deleted: gone.length };
+  }
+  const rows: LocalRows = {};
+  for (const [username, row] of Object.entries(next))
+    rows[username] = { passwordHash: row.passwordHash, createdAt: row.createdAt, updatedAt: row.updatedAt };
+  await writeDoc(ROWS_KEY, rows);
+  return { written: changed.length, deleted: gone.length };
+}
+
+/** Renamed `APP_USERS` accounts: old name -> current name (sync; always the latest version). */
+export const readRenames = (): Promise<Record<string, string>> => renames(true);
+
+export async function writeRenames(map: Record<string, string>): Promise<void> {
+  await writeDoc(RENAMES_KEY, map);
 }
 
 /**
