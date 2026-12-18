@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Check, ChevronLeft, ChevronRight, Plus, Search, Trash2, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Plus, Search, Trash2, TrendingUp, X } from "lucide-react";
 import { useData, useSessions } from "../state/store";
 import { useRestTimer } from "../components/RestTimer";
 import type { SessionDraft } from "../lib/api";
 import type { Exercise, SetEntry } from "../lib/types";
 import { GROUP_COLORS } from "../lib/types";
 import { addDays, estimate1RM, fmtDate, fmtKg, ghostFor, personalRecords, todayISO } from "../lib/fitness";
+import { overloadPlan, planTarget, weightStepOf, type OverloadPlan } from "../lib/overload";
 import { clearDraft, filledKey, loadDraft, markSynced, pickDraft, pruneDrafts, saveDraft } from "../lib/draftCache";
 
 function buildRows(ex: Exercise): SetEntry[] {
@@ -104,7 +105,7 @@ export default function LogWorkout() {
     else saveDraft(user, date, { draft, synced: syncedRef.current });
   }, [draft, date, user]);
 
-  /* ---- ghost values: last session (other dates) per exercise ---- */
+  /* ---- ghost values: the wave's targets, or last session for everything else ---- */
   const ghosts = useMemo(() => {
     const map = new Map<string, SetEntry[]>();
     const sorted = [...sessions].filter((s) => s.date !== date).sort((a, b) => b.date.localeCompare(a.date));
@@ -113,6 +114,32 @@ export default function LogWorkout() {
         if (!map.has(it.exercise_id)) map.set(it.exercise_id, it.sets);
     return map;
   }, [sessions, date]);
+
+  /** For exercises with the wave plan switched on: what to aim for in this session. */
+  const plans = useMemo(() => {
+    const map = new Map<string, OverloadPlan>();
+    for (const ex of exercises) {
+      if (!ex.overload) continue;
+      const plan = overloadPlan(ex, sessions, date);
+      if (plan) map.set(ex.id, plan);
+    }
+    return map;
+  }, [exercises, sessions, date]);
+
+  /** The suggested reps × kg for a row: the wave's target where there is one, else last session's. */
+  const suggestionFor = useCallback(
+    (item: { exercise_id: string; sets: SetEntry[] }, j: number): { reps: number; weight: number } | null => {
+      const plan = plans.get(item.exercise_id);
+      if (plan && !item.sets[j]?.warmup) {
+        const nth = item.sets.slice(0, j).filter((s) => !s.warmup).length;
+        const target = planTarget(plan, nth);
+        if (target) return target;
+      }
+      const ghost = ghostFor(ghosts.get(item.exercise_id), item.sets, j);
+      return ghost && ghost.reps != null && ghost.weight != null ? { reps: ghost.reps, weight: ghost.weight } : null;
+    },
+    [ghosts, plans],
+  );
 
   /* ---- PR baselines excluding the session being edited ---- */
   const prBase = useMemo(
@@ -254,10 +281,10 @@ export default function LogWorkout() {
     let r = set.reps;
     let w = set.weight;
     if (r == null || w == null) {
-      const ghost = ghostFor(ghosts.get(item.exercise_id), item.sets, j);
-      if (ghost && ghost.reps != null && ghost.weight != null) {
-        r = ghost.reps;
-        w = ghost.weight;
+      const suggested = suggestionFor(item, j);
+      if (suggested) {
+        r = suggested.reps;
+        w = suggested.weight;
         updateSet(i, j, { reps: r, weight: w });
       }
     }
@@ -348,8 +375,9 @@ export default function LogWorkout() {
         {draft.items.map((item, i) => {
           const ex = exMap.get(item.exercise_id);
           if (!ex) return null;
-          const ghost = ghosts.get(item.exercise_id);
           const pr = prBase.get(ex.id);
+          const plan = plans.get(ex.id);
+          const step = weightStepOf(ex);
           return (
             <section key={item.exercise_id} className="card overflow-hidden">
               <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-2.5">
@@ -373,14 +401,29 @@ export default function LogWorkout() {
                 </div>
               </div>
 
+              {plan && (
+                <div className="flex items-baseline gap-2 border-b border-line bg-amber-500/5 px-3 py-1.5">
+                  <TrendingUp className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+                  <span className="text-[11px] font-medium text-amber-300/90">{plan.label}</span>
+                  <span className="hidden min-w-0 truncate text-[11px] text-stone-500 sm:inline">{plan.note}</span>
+                </div>
+              )}
+
+              {/* Which box is which — the labels sit over the two steppers. */}
+              <div className="flex items-center gap-1.5 px-2 pt-2 text-[10px] font-semibold uppercase tracking-wide text-stone-600 sm:gap-2 sm:px-3">
+                <span className="h-0 w-8 shrink-0" aria-hidden="true" />
+                <span className="h-0 w-7 shrink-0 sm:w-9" aria-hidden="true" />
+                <span className="min-w-0 flex-[1.2] text-center">kg</span>
+                <span className="hidden w-2 shrink-0 sm:inline" aria-hidden="true" />
+                <span className="min-w-0 flex-1 text-center">reps</span>
+                <span className="hidden w-6 shrink-0 text-right sm:inline">1RM</span>
+                <span className="w-6 shrink-0 sm:hidden" aria-hidden="true" />
+              </div>
+
               <div className="divide-y divide-line/60">
                 {item.sets.map((set, j) => {
                   const isDone = !!done[doneKey(item.exercise_id, j)];
-                  const ghostSet = ghostFor(ghost, item.sets, j);
-                  const ghostLabel =
-                    ghostSet && ghostSet.reps != null && ghostSet.weight != null
-                      ? `${ghostSet.weight}×${ghostSet.reps}`
-                      : null;
+                  const suggested = suggestionFor(item, j);
                   const e =
                     set.reps != null && set.weight != null && !set.warmup
                       ? estimate1RM(ex.formula, set.weight, set.reps)
@@ -389,7 +432,7 @@ export default function LogWorkout() {
                   return (
                     <div
                       key={j}
-                      className={`flex items-center gap-2 px-3 py-2 ${
+                      className={`flex items-center gap-1.5 px-2 py-2 sm:gap-2 sm:px-3 ${
                         isPr ? "bg-amber-500/10 shadow-[inset_3px_0_0_0_#fbbf24]" : set.warmup ? "bg-black/20" : ""
                       }`}
                     >
@@ -406,7 +449,7 @@ export default function LogWorkout() {
                       </button>
 
                       <span
-                        className={`w-9 shrink-0 text-center text-[10px] font-semibold uppercase tracking-wide ${
+                        className={`w-7 shrink-0 text-center text-[10px] font-semibold uppercase tracking-wide sm:w-9 ${
                           isPr ? "text-amber-300" : "text-stone-500"
                         }`}
                         title={isPr ? "New best estimated 1RM" : undefined}
@@ -417,18 +460,19 @@ export default function LogWorkout() {
 
                       <Stepper
                         value={set.weight}
-                        step={2.5}
+                        step={step}
                         suffix="kg"
-                        ghost={ghostLabel ? ghostLabel.split("×")[0] : null}
+                        wide
+                        ghost={suggested ? String(suggested.weight) : null}
                         highlight={isPr}
                         onChange={(v) => updateSet(i, j, { weight: v })}
                       />
-                      <span className="text-stone-600">×</span>
+                      <span className="hidden text-stone-600 sm:inline">×</span>
                       <Stepper
                         value={set.reps}
                         step={1}
                         suffix="reps"
-                        ghost={ghostLabel ? ghostLabel.split("×")[1] : null}
+                        ghost={suggested ? String(suggested.reps) : null}
                         highlight={isPr}
                         onChange={(v) => updateSet(i, j, { reps: v })}
                       />
@@ -444,7 +488,7 @@ export default function LogWorkout() {
                       )}
 
                       <button
-                        className="ml-auto rounded-lg p-1.5 text-stone-600 hover:bg-white/5 hover:text-stone-300 sm:hidden"
+                        className="ml-auto shrink-0 rounded-lg p-1 text-stone-600 hover:bg-white/5 hover:text-stone-300 sm:hidden"
                         onClick={() => removeSet(i, j)}
                         aria-label="Remove set"
                       >
@@ -490,6 +534,7 @@ function Stepper({
   suffix,
   ghost,
   highlight = false,
+  wide = false,
   onChange,
 }: {
   value: number | null;
@@ -498,6 +543,8 @@ function Stepper({
   ghost: string | null;
   /** A personal-record set: amber border and numbers (no extra badge, so the field keeps its width). */
   highlight?: boolean;
+  /** The weight box: a little wider, so "117.5" fits on a narrow phone. */
+  wide?: boolean;
   onChange: (v: number | null) => void;
 }) {
   const [text, setText] = useState<string>(value != null ? String(value) : "");
@@ -520,18 +567,23 @@ function Stepper({
 
   return (
     <div
-      className={`flex min-w-0 flex-1 items-center overflow-hidden rounded-lg border bg-black/30 ${
-        highlight ? "border-amber-400/70" : "border-line"
-      }`}
+      className={`flex min-w-0 items-center overflow-hidden rounded-lg border bg-black/30 ${
+        wide ? "flex-[1.2]" : "flex-1"
+      } ${highlight ? "border-amber-400/70" : "border-line"}`}
     >
-      <button className="px-2 py-2 text-stone-500 hover:bg-white/5 active:bg-white/10" onClick={() => bump(-1)} aria-label={`Decrease ${suffix}`}>
+      <button
+        className="shrink-0 px-1.5 py-2 text-stone-500 hover:bg-white/5 active:bg-white/10"
+        onClick={() => bump(-1)}
+        aria-label={`Decrease ${suffix}`}
+      >
         −
       </button>
       <input
-        className={`w-full min-w-0 bg-transparent text-center text-sm font-semibold outline-none placeholder:text-stone-600 ${
+        className={`w-full min-w-0 bg-transparent px-0.5 text-center text-sm font-semibold tabular-nums outline-none placeholder:text-stone-600 ${
           highlight ? "text-amber-300" : "text-white"
         }`}
         inputMode="decimal"
+        size={4}
         value={text}
         placeholder={ghost ?? ""}
         onFocus={() => setFocused(true)}
@@ -544,7 +596,11 @@ function Stepper({
           commit(e.target.value);
         }}
       />
-      <button className="px-2 py-2 text-stone-500 hover:bg-white/5 active:bg-white/10" onClick={() => bump(1)} aria-label={`Increase ${suffix}`}>
+      <button
+        className="shrink-0 px-1.5 py-2 text-stone-500 hover:bg-white/5 active:bg-white/10"
+        onClick={() => bump(1)}
+        aria-label={`Increase ${suffix}`}
+      >
         +
       </button>
     </div>

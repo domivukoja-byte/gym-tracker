@@ -26,6 +26,10 @@ export interface Exercise {
   warmup_slots: number;
   working_sets: number;
   order_index: number;
+  /** How much the weight steps up or down in the log: 2 kg for dumbbells, 2.5 kg otherwise. */
+  weight_step?: number;
+  /** Suggest reps × kg from a progressive-overload wave instead of repeating the last session. */
+  overload?: boolean;
 }
 
 export interface TemplateItem {

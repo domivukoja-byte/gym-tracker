@@ -40,7 +40,27 @@ let passed = 0;
 const seedFile = JSON.parse(fs.readFileSync(SEED, "utf8"));
 const seededSessions = seedFile.sessions.length;
 
-/** seed.json spells the sort position `order`; the app calls it order_index. */
+/**
+ * seed.json spells the sort position `order`; the app calls it order_index. The weight step and
+ * the wave plan are not in the seed at all: the server fills them in per exercise (2 kg for
+ * dumbbells, and the wave plan for the ones that are planned that way), which is asserted here.
+ */
+const DUMBBELL_STEP_IDS = new Set([
+  "incline-dumbells",
+  "overhead-press-db",
+  "lat-raises-dumbells",
+  "rotating-biceps-curls-dumbells",
+  "incline-dumbell-curls",
+]);
+const OVERLOAD_IDS = new Set([
+  "bench",
+  "squat",
+  "rotating-biceps-curls-dumbells",
+  "preacher-curls",
+  "triceps-pulldowns-ropes",
+  "incline-dumbells",
+  "overhead-press-db",
+]);
 const wantExercise = (e) => ({
   id: e.id,
   name: e.name,
@@ -49,6 +69,8 @@ const wantExercise = (e) => ({
   warmup_slots: e.warmup_slots,
   working_sets: e.working_sets,
   order_index: e.order,
+  weight_step: DUMBBELL_STEP_IDS.has(e.id) ? 2 : 2.5,
+  overload: OVERLOAD_IDS.has(e.id),
 });
 const wantSession = (s) => ({ date: s.date, template_id: null, notes: null, items: s.items });
 
@@ -226,6 +248,8 @@ async function main() {
       warmup_slots: 2,
       working_sets: 4,
       order_index: 0,
+      weight_step: 2.5,
+      overload: true,
     });
     assert.deepEqual(
       body.templates.find((t) => t.id === "legs-day").items.map((i) => i.exercise_id),
@@ -376,6 +400,57 @@ async function main() {
     assert.equal(updated.group, "PUSH", "unspecified fields are preserved");
     check("updating an exercise keeps unspecified fields");
 
+    /* The weight step and the wave plan: inferred on creation, editable, and always usable. */
+    {
+      const list0 = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.exercises;
+      const byId = (id) => list0.find((e) => e.id === id);
+      assert.equal(byId("bench").weight_step, 2.5, "a barbell lift steps by 2.5 kg");
+      assert.equal(byId("incline-dumbells").weight_step, 2, "dumbbells step by 2 kg");
+      assert.equal(byId("lat-raises-dumbells").weight_step, 2);
+      assert.equal(byId("overhead-press-db").weight_step, 2, "“(db)” counts as dumbbells too");
+      assert.equal(byId("squat").weight_step, 2.5);
+      assert.equal(byId(createdId).weight_step, 2.5, "a new machine exercise defaults to 2.5 kg");
+      assert.equal(byId("bench").overload, true, "the wave plan is on for the planned exercises");
+      assert.equal(byId("squat").overload, true);
+      assert.equal(byId("preacher-curls").overload, true);
+      assert.equal(byId("triceps-pulldowns-ropes").overload, true);
+      assert.equal(byId("rotating-biceps-curls-dumbells").overload, true);
+      assert.equal(byId("incline-dumbells").overload, true);
+      assert.equal(byId("overhead-press-db").overload, true);
+      assert.equal(byId("dips").overload, false, "and off for the rest");
+      assert.equal(byId(createdId).overload, false);
+
+      const dumbbell = await jsonAfter(
+        await call(req("POST", "/api/exercises", { body: { name: "Hammer curls (dumbells)", muscle_group: "PULL" } })),
+      );
+      assert.equal(dumbbell.res.status, 200);
+      const explicit = await jsonAfter(
+        await call(
+          req("POST", "/api/exercises", {
+            body: { name: "Cable crossover", muscle_group: "PUSH", weight_step: 1.25, overload: true },
+          }),
+        ),
+      );
+      assert.equal(explicit.res.status, 200);
+      const list1 = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.exercises;
+      assert.equal(list1.find((e) => e.id === dumbbell.body.id).weight_step, 2, "a new dumbbell exercise gets 2 kg");
+      assert.equal(list1.find((e) => e.id === explicit.body.id).weight_step, 1.25, "an explicit step is kept");
+      assert.equal(list1.find((e) => e.id === explicit.body.id).overload, true, "so is an explicit wave plan");
+
+      assert.equal((await call(req("PATCH", `/api/exercises/${createdId}`, { body: { weight_step: 5, overload: true } }))).status, 200);
+      const edited = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.exercises.find((e) => e.id === createdId);
+      assert.equal(edited.weight_step, 5);
+      assert.equal(edited.overload, true);
+      for (const bad of [0, -2, 100, "heavy", null, NaN]) {
+        assert.equal((await call(req("PATCH", `/api/exercises/${createdId}`, { body: { weight_step: bad } }))).status, 200);
+        const after = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.exercises.find((e) => e.id === createdId);
+        assert.equal(after.weight_step, 5, `an impossible step (${JSON.stringify(bad)}) is ignored`);
+      }
+      assert.equal((await call(req("PATCH", `/api/exercises/${createdId}`, { body: { weight_step: 2.5, overload: false } }))).status, 200);
+      for (const id of [dumbbell.body.id, explicit.body.id]) await call(req("DELETE", `/api/exercises/${id}`));
+      check("weight steps and wave plans: 2 kg for dumbbells, editable per exercise, impossible values ignored");
+    }
+
     assert.equal((await call(req("PATCH", "/api/exercises/ghost", { body: { name: "x" } }))).status, 404);
     assert.equal((await call(req("DELETE", "/api/exercises/bench"))).status, 409, "used in history");
     assert.equal((await call(req("DELETE", `/api/exercises/${createdId}`))).status, 200);
@@ -492,6 +567,8 @@ async function main() {
       warmup_slots: 1,
       working_sets: 3,
       order_index: seedFile.exercises.length,
+      weight_step: 2.5,
+      overload: false,
     });
     const bench = afterImport.exercises.find((e) => e.id === "bench");
     assert.equal(bench.working_sets, 4, "a matched exercise keeps its stored settings");

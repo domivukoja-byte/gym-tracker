@@ -23,6 +23,10 @@ export interface Exercise {
   warmup_slots: number;
   working_sets: number;
   order_index: number;
+  /** How much the weight steps up or down in the log: 2 kg for dumbbells, 2.5 kg otherwise. */
+  weight_step?: number;
+  /** Suggest reps × kg from a progressive-overload wave instead of repeating the last session. */
+  overload?: boolean;
 }
 
 export interface TemplateItem {
@@ -161,6 +165,53 @@ interface SeedFile {
 
 const seed = seedJson as unknown as SeedFile;
 
+/* ---------------- per-exercise defaults ---------------- */
+
+/** The usual plate/stack jump. Dumbbells come in 2 kg steps here, everything else 2.5. */
+export const DEFAULT_WEIGHT_STEP = 2.5;
+const DUMBBELL_WEIGHT_STEP = 2;
+
+const normal = (s: string): string => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+/** Dumbbell exercises, which the workbook logs in 2 kg steps, by name/id or the spelling in use. */
+const DUMBBELL = /dumb?bells?|\(db\)|\bdb\b/i;
+const DUMBBELL_NAMES = new Set(
+  ["lat raises", "incline curls", "incline dumbell curls", "lat raises dumbells", "rotating curls db"].map(normal),
+);
+
+/** Exercises the workbook plans in waves (see `src/lib/overload.ts`), under either spelling. */
+const OVERLOAD_NAMES = new Set(
+  [
+    "bench",
+    "squat",
+    "rotating biceps curls dumbells",
+    "rotating curls db",
+    "preacher curls",
+    "tricep pushdowns",
+    "triceps pulldowns ropes",
+    "incline dumbells",
+    "overhead press db",
+  ].map(normal),
+);
+
+const known = (set: Set<string>, id: string, name: string): boolean => set.has(normal(id)) || set.has(normal(name));
+
+/** 2 kg for a dumbbell exercise, 2.5 otherwise. */
+export function defaultWeightStep(id: string, name: string): number {
+  return DUMBBELL.test(name) || DUMBBELL.test(id) || known(DUMBBELL_NAMES, id, name)
+    ? DUMBBELL_WEIGHT_STEP
+    : DEFAULT_WEIGHT_STEP;
+}
+
+/** Whether wave suggestions start switched on for this exercise. */
+export const defaultOverload = (id: string, name: string): boolean => known(OVERLOAD_NAMES, id, name);
+
+/** A weight step the log can actually use: 0.5–25 kg (1.25 kg plates included), to two decimals. */
+const clampStep = (v: unknown, fallback: number): number => {
+  const n = Math.round(Number(v) * 100) / 100;
+  return Number.isFinite(n) && n >= 0.5 && n <= 25 ? n : fallback;
+};
+
 /**
  * What an account starts with: the exercise catalogue and day plans the
  * workbook defines. The logged history goes only to the owner — the first
@@ -178,6 +229,8 @@ function fromSeed(withHistory: boolean): AppState {
       warmup_slots: e.warmup_slots,
       working_sets: e.working_sets,
       order_index: e.order,
+      weight_step: defaultWeightStep(e.id, e.name),
+      overload: defaultOverload(e.id, e.name),
     })),
     templates: seed.templates.map((t) => ({
       id: t.id,
@@ -219,6 +272,18 @@ export async function loadState(user: string): Promise<AppState> {
         t.name = "Legs day";
         renamed = true;
       }
+    // Exercises from before weight steps / wave suggestions existed: fill in the sensible default
+    // once, so dumbbells step by 2 kg and the usual exercises get wave targets without any setup.
+    for (const e of doc.exercises) {
+      if (e.weight_step === undefined) {
+        e.weight_step = defaultWeightStep(e.id, e.name);
+        renamed = true;
+      }
+      if (e.overload === undefined) {
+        e.overload = defaultOverload(e.id, e.name);
+        renamed = true;
+      }
+    }
     if (renamed) await writeDoc(key, doc);
     return doc;
   }
@@ -299,6 +364,8 @@ export async function createExercise(user: string, body: unknown): Promise<Resul
     formula?: unknown;
     warmup_slots?: unknown;
     working_sets?: unknown;
+    weight_step?: unknown;
+    overload?: unknown;
   } | null;
   if (!b || typeof b.name !== "string" || !b.name.trim()) return fail(400, "Name required");
 
@@ -309,15 +376,18 @@ export async function createExercise(user: string, body: unknown): Promise<Resul
   for (let i = 2; taken.has(id); i++) id = `${base}-${i}`;
   if (!slugOk(id)) return fail(400, "Bad id");
 
+  const name = b.name.trim().slice(0, 80);
   const maxOrder = state.exercises.reduce((m, e) => Math.max(m, e.order_index), -1);
   state.exercises.push({
     id,
-    name: b.name.trim().slice(0, 80),
+    name,
     group: (GROUPS.has(String(b.muscle_group)) ? b.muscle_group : "PUSH") as MuscleGroup,
     formula: (FORMULAS.has(String(b.formula)) ? b.formula : "brzycki") as FormulaKey,
     warmup_slots: clampInt(b.warmup_slots, 0, 6, 1),
     working_sets: clampInt(b.working_sets, 1, 12, 4),
     order_index: maxOrder + 1,
+    weight_step: clampStep(b.weight_step, defaultWeightStep(id, name)),
+    overload: b.overload === undefined ? defaultOverload(id, name) : !!b.overload,
   });
   touch(state, "exercises", id);
 
@@ -340,6 +410,9 @@ export async function updateExercise(user: string, id: string, body: unknown): P
   if (FORMULAS.has(String(b.formula))) cur.formula = b.formula as FormulaKey;
   cur.warmup_slots = clampInt(b.warmup_slots, 0, 6, cur.warmup_slots);
   cur.working_sets = clampInt(b.working_sets, 1, 12, cur.working_sets);
+  if (b.weight_step !== undefined)
+    cur.weight_step = clampStep(b.weight_step, cur.weight_step ?? defaultWeightStep(cur.id, cur.name));
+  if (b.overload !== undefined) cur.overload = !!b.overload;
   if (!sameItem(before, cur)) touch(state, "exercises", id);
 
   await writeDoc(stateKey(user), state);
@@ -553,6 +626,8 @@ export async function importWorkbook(user: string, body: unknown, dryRun: boolea
       warmup_slots: incoming.warmup_slots,
       working_sets: incoming.working_sets,
       order_index: ++order,
+      weight_step: defaultWeightStep(id, incoming.name),
+      overload: defaultOverload(id, incoming.name),
     };
     state.exercises.push(exercise);
     byId.set(id, exercise);

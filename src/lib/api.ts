@@ -139,6 +139,8 @@ export const api = {
     formula: string;
     warmup_slots: number;
     working_sets: number;
+    weight_step?: number;
+    overload?: boolean;
   }) => req<{ ok: true; id: string }>("/api/exercises", { method: "POST", body: JSON.stringify(body) }),
   updateExercise: (id: string, body: Partial<Exercise>) =>
     req<{ ok: true }>(`/api/exercises/${id}`, { method: "PATCH", body: JSON.stringify(body) }),

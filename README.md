@@ -115,6 +115,36 @@ Until both are set, sign-in answers 503 explaining what is missing and the app s
 out. Nothing secret is baked into the build, and no session cookie is ever readable by
 JavaScript.
 
+## Logging a workout
+
+Each set is a weight box and a reps box, labelled `kg` and `reps` above the columns. The + and −
+buttons move the weight by that exercise's own step: **2 kg for dumbbells, 2.5 kg** for bars and
+machines, editable per exercise (Exercises → edit → *Weight step*). Existing exercises are given the
+right step automatically the first time the app opens them, dumbbells recognised by name.
+
+The grey numbers in the boxes are suggestions — tapping the tick logs them as they stand.
+
+### Progressive overload waves
+
+Exercises can plan themselves instead of repeating the last session: Exercises → edit → **Progressive
+overload plan** (on by default for bench, squat, the two curls, tricep pushdowns, incline and
+overhead press). The log then shows `wave 2 · session 3 of 6` on the card and suggests that session's
+targets, following the pattern:
+
+| | |
+| --- | --- |
+| **Sessions 1-5** | the first two sets at the wave's top weight (set 2 a rep behind at first), the rest one step lighter; the reps climb `R, R, R+1, R+1, R+1` |
+| **Session 6** | a deload — about 82 % of the top weight for a few more reps |
+| **Next wave** | one step heavier, reps back to the low end of the range |
+| **Every third wave** | ends with a primer (triples) and a test (one heavy set) instead of a deload, then the block repeats a step higher |
+| **Short sessions** | miss the target twice running and the same row comes again instead of a heavier one |
+| **Skipped deload** | a whole wave at one weight without one, with the reps at the top of the range, earns the step anyway |
+
+The rep range comes from that exercise's own recent sessions, so the targets stay in the reps it is
+actually trained in, and every weight is a multiple of its step. Nothing is stored between sessions:
+the plan is read from the logged history each time (`src/lib/overload.ts`, `tools/test-overload.cjs`),
+so editing or deleting a session simply re-plans the next one.
+
 ## Importing an updated workbook
 
 When `Gym.xlsx` changes, Settings → **Import from Excel** brings the new rows in. Pick the
@@ -140,7 +170,7 @@ The parser (`src/lib/workbook.ts`) is pinned to the extractor that produces `dat
 npm install
 npm run typecheck    # tsc --noEmit
 npm run build        # dist/ — the SPA
-npm test             # API suite, workbook-parser parity, logging, and the phone ⇄ site sync
+npm test             # API suite, workbook-parser parity, logging, the phone ⇄ site sync, overload waves
 npm run sync         # sync this phone's data with the site (app stopped; see above)
 npm run seed         # re-extract the seed from Gym.xlsx (Python + openpyxl)
 ```
@@ -191,6 +221,7 @@ link"); links limited to your organisation can't be fetched, so download those a
 - `netlify/lib/restAlerts.ts` — rest-timer notifications for a local Termux server
 - `netlify/lib/session.ts` — signed session cookies, CSRF and the sign-in throttle
 - `netlify/lib/state.ts` — the data model, one document per account
+- `src/lib/overload.ts` — the progressive-overload waves (pure; reads the logged history)
 - `netlify/lib/store.ts` — Blobs, with a per-account file fallback for local runs
 - `netlify/lib/sync.ts` / `syncMerge.ts` — the phone ⇄ site sync: reading and writing a place's data, and combining two
 - `tools/sync.cjs` — `npm run sync`, the phone's side of it

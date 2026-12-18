@@ -84,7 +84,8 @@ export default function Exercises() {
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium text-stone-200">{e.name}</div>
                     <div className="text-[11px] text-stone-600">
-                      {e.warmup_slots} warm-up · {e.working_sets} sets · {FORMULA_LABELS[e.formula]}
+                      {e.warmup_slots} warm-up · {e.working_sets} sets · {e.weight_step ?? 2.5} kg steps
+                      {e.overload ? " · wave plan" : ""}
                     </div>
                   </div>
                   <span className={`chip hidden w-14 justify-center sm:inline-flex ${GROUP_COLORS[e.group]}`}>{e.group}</span>
@@ -164,6 +165,8 @@ function ExerciseModal({
     formula: FormulaKey;
     warmup_slots: number;
     working_sets: number;
+    weight_step: number;
+    overload: boolean;
   }) => Promise<void>;
 }) {
   const [name, setName] = useState(exercise?.name ?? "");
@@ -171,9 +174,15 @@ function ExerciseModal({
   const [formula, setFormula] = useState<FormulaKey>(exercise?.formula ?? "brzycki");
   const [warmups, setWarmups] = useState(exercise?.warmup_slots ?? 1);
   const [sets, setSets] = useState(exercise?.working_sets ?? 4);
+  const [stepText, setStepText] = useState(String(exercise?.weight_step ?? 2.5));
+  const [overload, setOverload] = useState(exercise?.overload ?? false);
   const [busy, setBusy] = useState(false);
 
   const num = (v: string, min: number, max: number) => Math.max(min, Math.min(max, Number(v) || min));
+  const step = (() => {
+    const n = Math.round(Number(stepText.replace(",", ".")) * 100) / 100;
+    return Number.isFinite(n) && n >= 0.5 && n <= 25 ? n : 2.5;
+  })();
 
   return (
     <Modal title={exercise ? "Edit exercise" : "New exercise"} onClose={onClose}>
@@ -206,7 +215,7 @@ function ExerciseModal({
             ))}
           </select>
         </label>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-3 gap-3">
           <label className="block">
             <span className="mb-1 block text-xs text-stone-500">Warm-up slots</span>
             <input
@@ -220,15 +229,53 @@ function ExerciseModal({
             <span className="mb-1 block text-xs text-stone-500">Working sets</span>
             <input className="field w-full" inputMode="numeric" value={sets} onChange={(e) => setSets(num(e.target.value, 1, 12))} />
           </label>
+          <label className="block">
+            <span className="mb-1 block text-xs text-stone-500">Weight step</span>
+            <input
+              className="field w-full"
+              inputMode="decimal"
+              value={stepText}
+              onChange={(e) => setStepText(e.target.value)}
+              onBlur={() => setStepText(String(step))}
+              aria-label="Weight step in kg"
+            />
+          </label>
         </div>
+        <p className="-mt-1 text-[11px] text-stone-600">
+          Weight step: how much + and − change the weight in the log. 2 kg for dumbbells, 2.5 kg for most bars and
+          machines.
+        </p>
+
+        <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-line bg-black/20 p-3">
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 shrink-0 accent-amber-500"
+            checked={overload}
+            onChange={(e) => setOverload(e.target.checked)}
+          />
+          <span className="min-w-0">
+            <span className="block text-xs font-semibold text-stone-200">Progressive overload plan</span>
+            <span className="block text-[11px] text-stone-500">
+              Suggest reps × kg from a wave: five sessions of climbing reps, then a deload, then one step heavier.
+              Every third wave ends with a primer and a test. Without this, the log suggests your last session again.
+            </span>
+          </span>
+        </label>
+
         <button
           className="btn-primary w-full"
           disabled={!name.trim() || busy}
           onClick={() => {
             setBusy(true);
-            void onSave({ name: name.trim(), muscle_group: group, formula, warmup_slots: warmups, working_sets: sets }).finally(
-              () => setBusy(false),
-            );
+            void onSave({
+              name: name.trim(),
+              muscle_group: group,
+              formula,
+              warmup_slots: warmups,
+              working_sets: sets,
+              weight_step: step,
+              overload,
+            }).finally(() => setBusy(false));
           }}
         >
           Save

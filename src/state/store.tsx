@@ -35,6 +35,8 @@ interface DataContextValue {
     formula: string;
     warmup_slots: number;
     working_sets: number;
+    weight_step?: number;
+    overload?: boolean;
   }) => Promise<string>;
   updateExercise: (id: string, body: Partial<Exercise>) => Promise<void>;
   deleteExercise: (id: string) => Promise<void>;
@@ -150,6 +152,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       formula: string;
       warmup_slots: number;
       working_sets: number;
+      weight_step?: number;
+      overload?: boolean;
     }) => {
       const { id } = await handle(() => api.createExercise(body));
       await reload();
