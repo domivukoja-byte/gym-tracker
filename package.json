@@ -6,10 +6,11 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "vite build",
-    "test": "node tools/test-netlify-api.cjs && node tools/test-workbook-import.cjs && node tools/test-logging.cjs && node tools/test-sync.cjs && node tools/test-overload.cjs",
+    "test": "node tools/test-netlify-api.cjs && node tools/test-workbook-import.cjs && node tools/test-logging.cjs && node tools/test-sync.cjs && node tools/test-overload.cjs && node tools/test-cleanup.cjs",
     "dev:netlify": "node tools/netlify-dev.cjs",
     "accounts:export": "node tools/export-accounts.cjs",
     "sync": "node tools/sync.cjs",
+    "cleanup": "node tools/cleanup-exercises.cjs",
     "seed": "python tools/extract_gym.py"
   },
   "dependencies": {
