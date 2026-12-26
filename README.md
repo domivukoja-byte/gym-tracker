@@ -128,22 +128,27 @@ The grey numbers in the boxes are suggestions — tapping the tick logs them as 
 
 Exercises can plan themselves instead of repeating the last session: Exercises → edit → **Progressive
 overload plan** (on by default for bench, squat, the two curls, tricep pushdowns, incline and
-overhead press). The log then shows `wave 2 · session 3 of 6` on the card and suggests that session's
-targets, following the pattern:
+overhead press; any exercise can have it). A wave is **six workouts**: five that climb in reps, then
+a deload. The app does not guess where in the wave you are — each exercise with the plan on shows a
+**Workout in wave** row of buttons (1 to 5, and *Deload*) on its card in the log. The number you pick
+is saved with that day's workout; it starts on the number after the exercise's last one (1 after a
+deload). Tap the chosen number again to clear it.
 
-| | |
+The targets are built from **one workout only: the latest one marked 1 before the day** (open an
+older day and mark it 1 if the wave started before you used the buttons). Nothing else in the history
+is read.
+
+| Workout | Target |
 | --- | --- |
-| **Sessions 1-5** | the first two sets at the wave's top weight (set 2 a rep behind at first), the rest one step lighter; the reps climb `R, R, R+1, R+1, R+1` |
-| **Session 6** | a deload — about 82 % of the top weight for a few more reps |
-| **Next wave** | one step heavier, reps back to the low end of the range |
-| **Every third wave** | ends with a primer (triples) and a test (one heavy set) instead of a deload, then the block repeats a step higher |
-| **Short sessions** | miss the target twice running and the same row comes again instead of a heavier one |
-| **Skipped deload** | a whole wave at one weight without one, with the reps at the top of the range, earns the step anyway |
+| **1** | yours to set. If there was an earlier wave, the suggestion is its workout 1 with every weight one step heavier and the same reps |
+| **2-5** | the workout 1 weights, the reps climbing as in the wave-1 table: `7,6 · 6,6` → `7,7 · 6,6` → `8,7 · 7,6` → `8,8 · 7,7` → `8,8 · 8,7` (+1 +2 +2 +1 reps on sets 1-4 by workout 5; sets after the fourth follow the fourth) |
+| **6 (deload)** | the weight of the exercise's last deload (about 85 % of the wave's top weight when there has been none), first two sets at workout 1's first-set reps + 3, the others + 1 |
 
-The rep range comes from that exercise's own recent sessions, so the targets stay in the reps it is
-actually trained in, and every weight is a multiple of its step. Nothing is stored between sessions:
-the plan is read from the logged history each time (`src/lib/overload.ts`, `tools/test-overload.cjs`),
-so editing or deleting a session simply re-plans the next one.
+Reps never go above 12, and every weight is a multiple of the exercise's step. There are no primers
+or tests: the next wave starts when you mark the next workout 1. If there is no workout 1 to build
+from, the card says so and the log suggests your last session as usual
+(`src/lib/overload.ts`, `tools/test-overload.cjs`; the number is stored as `wave_position` on the
+workout's exercise).
 
 ## Importing an updated workbook
 

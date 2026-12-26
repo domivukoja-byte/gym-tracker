@@ -49,6 +49,8 @@ export interface SetEntry {
 export interface SessionItem {
   exercise_id: string;
   sets: SetEntry[];
+  /** Which workout of its overload wave this was, 1-6 (6 is the deload). Absent when never set. */
+  wave_position?: number;
 }
 
 export interface Session {
@@ -88,6 +90,14 @@ function touch(state: AppState, kind: keyof ChangeTimes, key: string): void {
 function forget(state: AppState, kind: keyof ChangeTimes, key: string): void {
   const times = state.changed?.[kind];
   if (times) delete times[key];
+}
+
+/** Workouts in an overload wave: five working ones and the deload (see `src/lib/overload.ts`). */
+export const WAVE_WORKOUTS = 6;
+
+/** A workout's number in its wave: a whole number 1-6, otherwise nothing. */
+export function readWavePosition(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= WAVE_WORKOUTS ? raw : undefined;
 }
 
 /** Items are built by this module in a fixed key order, so their JSON compares content exactly. */
@@ -297,7 +307,11 @@ export async function loadState(user: string): Promise<AppState> {
 interface SessionPayload {
   template_id?: string | null;
   notes?: string | null;
-  items: { exercise_id: string; sets: { warmup: boolean; reps: number | null; weight: number | null }[] }[];
+  items: {
+    exercise_id: string;
+    wave_position?: unknown;
+    sets: { warmup: boolean; reps: number | null; weight: number | null }[];
+  }[];
 }
 
 export async function saveSession(user: string, date: string, body: unknown): Promise<Result<null>> {
@@ -312,6 +326,7 @@ export async function saveSession(user: string, date: string, body: unknown): Pr
   for (const item of p.items) {
     if (!item || typeof item.exercise_id !== "string") continue;
     if (!known.has(item.exercise_id) || !Array.isArray(item.sets)) continue;
+    const position = readWavePosition(item.wave_position);
     items.push({
       exercise_id: item.exercise_id,
       sets: item.sets.map((s) => ({
@@ -319,6 +334,7 @@ export async function saveSession(user: string, date: string, body: unknown): Pr
         reps: clampReps(s?.reps),
         weight: clampNum(s?.weight, 2000),
       })),
+      ...(position !== undefined ? { wave_position: position } : {}),
     });
   }
 
@@ -568,8 +584,9 @@ function readImportedSessions(raw: unknown) {
     if (!s || typeof s.date !== "string" || !dateOk(s.date) || !Array.isArray(s.items)) continue;
     const items: SessionItem[] = [];
     for (const rawItem of s.items.slice(0, 100)) {
-      const item = rawItem as { exercise_id?: unknown; sets?: unknown } | null;
+      const item = rawItem as { exercise_id?: unknown; sets?: unknown; wave_position?: unknown } | null;
       if (!item || typeof item.exercise_id !== "string" || !Array.isArray(item.sets)) continue;
+      const position = readWavePosition(item.wave_position);
       const sets: SetEntry[] = [];
       for (const rawSet of item.sets.slice(0, 50)) {
         const set = rawSet as { warmup?: unknown; reps?: unknown; weight?: unknown } | null;
@@ -581,7 +598,7 @@ function readImportedSessions(raw: unknown) {
         });
       }
       if (sets.some((x) => x.reps != null || x.weight != null))
-        items.push({ exercise_id: item.exercise_id, sets });
+        items.push({ exercise_id: item.exercise_id, sets, ...(position !== undefined ? { wave_position: position } : {}) });
     }
     out.push({ date: s.date, items });
   }
@@ -645,17 +662,19 @@ export async function importWorkbook(user: string, body: unknown, dryRun: boolea
   const incomingSessions: Session[] = [];
   let sessionsIgnored = 0;
   for (const incoming of readImportedSessions(payload.sessions)) {
+    const previous = stateSessions.find((s) => s.date === incoming.date);
     const items: SessionItem[] = [];
     for (const item of incoming.items) {
       const id = resolve(item.exercise_id);
       if (!known.has(id)) continue;
-      items.push({ exercise_id: id, sets: item.sets });
+      // A spreadsheet knows nothing about wave numbers, so keep the ones the day already had.
+      const position = item.wave_position ?? previous?.items.find((x) => x.exercise_id === id)?.wave_position;
+      items.push({ exercise_id: id, sets: item.sets, ...(position !== undefined ? { wave_position: position } : {}) });
     }
     if (!items.length) {
       sessionsIgnored += 1;
       continue;
     }
-    const previous = stateSessions.find((s) => s.date === incoming.date);
     // A spreadsheet knows nothing about notes or day plans, so keep ours.
     incomingSessions.push({
       date: incoming.date,

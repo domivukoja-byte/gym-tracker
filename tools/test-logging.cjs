@@ -59,6 +59,12 @@ async function main() {
   assert.equal(filledKey({ items: [] }), "[]");
   assert.notEqual(filledKey(b), filledKey({ items: [{ exercise_id: "squat", sets: [U(40, 10), W(100, 6)] }] }), "a changed value counts");
   assert.notEqual(filledKey(b), filledKey({ items: [{ exercise_id: "squat", sets: [W(40, 10), W(100, 5)] }] }), "warm-up vs working counts");
+  // Which workout of its wave it was is content too — but only when there is one, so older drafts keep their key.
+  const waved = (p) => ({ items: [{ exercise_id: "squat", ...(p === undefined ? {} : { wave_position: p }), sets: [U(40, 10), W(100, 5)] }] });
+  assert.equal(filledKey(waved(undefined)), filledKey(b), "no wave number: the same key as before it existed");
+  assert.notEqual(filledKey(waved(3)), filledKey(waved(undefined)), "setting the number counts as an edit");
+  assert.notEqual(filledKey(waved(3)), filledKey(waved(4)), "changing the number counts as an edit");
+  assert.equal(filledKey(waved(3)), filledKey(waved(3)));
   check("the draft fingerprint ignores empty rows and exercises but sees every real change");
 
   // ---- pickDraft

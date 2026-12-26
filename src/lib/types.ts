@@ -28,7 +28,7 @@ export interface Exercise {
   order_index: number;
   /** How much the weight steps up or down in the log: 2 kg for dumbbells, 2.5 kg otherwise. */
   weight_step?: number;
-  /** Suggest reps × kg from a progressive-overload wave instead of repeating the last session. */
+  /** Plan sessions as 6-workout waves (you say which workout it is while logging) instead of repeating the last session. */
   overload?: boolean;
 }
 
@@ -52,6 +52,8 @@ export interface SetEntry {
 export interface SessionItem {
   exercise_id: string;
   sets: SetEntry[];
+  /** For an exercise with the overload plan: which workout of its wave this was, 1-6 (6 is the deload). */
+  wave_position?: number;
 }
 
 export interface Session {

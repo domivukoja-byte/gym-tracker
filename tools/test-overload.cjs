@@ -3,22 +3,19 @@
  *
  *   node tools/test-overload.cjs
  *
- * The plan replaces "suggest last session again" for the exercises it is switched on for, so what
- * matters is that it keeps moving in the right direction and never asks for something silly:
- * reps stay in the range the exercise is actually trained in, weights are always loadable, a wave
- * runs its five sessions and deloads, the next wave is one step heavier, and every third wave ends
- * with a primer and a test. The last case runs it over the real workbook history.
+ * The app no longer guesses which workout of a wave it is: the number is picked while logging and
+ * saved with the workout. These tests pin down what each number turns into — above all that the
+ * plan reproduces the hand-made tables row for row — and that nothing but the wave's own
+ * workout 1 (and, for the deload, the last deload) is ever looked at.
  */
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const esbuild = require("esbuild");
-const readXlsxFile = require("read-excel-file/node").default;
 
 const ROOT = path.resolve(__dirname, "..");
 const OUT = path.join(ROOT, ".tmp", "overload.cjs");
-const WORKBOOK = path.join(ROOT, "tools", "..", "Gym.xlsx");
 
 let passed = 0;
 const check = (name) => {
@@ -39,35 +36,32 @@ const exercise = (over = {}) => ({
   ...over,
 });
 
-/** A logged session: `sets` are `[reps, weight]` pairs of working sets. */
-const session = (date, sets, exerciseId = "bench") => ({
+/** A logged workout: `sets` are `[reps, weight]` pairs of working sets; `position` is its number in the wave. */
+const session = (date, position, sets, exerciseId = "bench") => ({
   date,
   template_id: null,
   notes: null,
   items: [
     {
       exercise_id: exerciseId,
-      sets: [
-        { warmup: true, reps: 10, weight: 60 },
-        ...sets.map(([reps, weight]) => ({ warmup: false, reps, weight })),
-      ],
+      ...(position === undefined ? {} : { wave_position: position }),
+      sets: [{ warmup: true, reps: 10, weight: 60 }, ...sets.map(([reps, weight]) => ({ warmup: false, reps, weight }))],
     },
   ],
 });
 
-/** `n` sessions of the same numbers, three days apart, ending the day before `until`. */
-function repeat(n, sets, until = "2026-12-01", exerciseId = "bench") {
-  const out = [];
-  const d = new Date(until + "T12:00:00");
-  d.setDate(d.getDate() - n * 3);
-  for (let i = 0; i < n; i++) {
-    d.setDate(d.getDate() + 3);
-    out.push(session(d.toISOString().slice(0, 10), sets, exerciseId));
-  }
-  return out;
-}
+/** The plan's sets as `reps×kg` strings, the way the tables write them. */
+const rows = (plan) => plan.sets.map((s) => `${s.reps}×${s.weight}`);
 
-const shown = (plan) => plan.sets.map((s) => `${s.reps}×${s.weight}`).join(" ");
+// Wave 1 of the hand-made table: the first workout, and what the other five rows are.
+const WAVE1_FIRST = [[7, 82.5], [6, 82.5], [6, 80], [6, 80]];
+const WAVE1 = {
+  2: ["7×82.5", "7×82.5", "6×80", "6×80"],
+  3: ["8×82.5", "7×82.5", "7×80", "6×80"],
+  4: ["8×82.5", "8×82.5", "7×80", "7×80"],
+  5: ["8×82.5", "8×82.5", "8×80", "7×80"],
+  6: ["10×70", "10×70", "8×70", "8×70"],
+};
 
 async function main() {
   fs.mkdirSync(path.join(ROOT, ".tmp"), { recursive: true });
@@ -81,232 +75,154 @@ async function main() {
     logLevel: "warning",
   });
   const O = require(OUT);
+  const bench = exercise();
+  const anchor = session("2026-11-01", 1, WAVE1_FIRST);
+  const plan = (sessions, date, position, ex = bench) => O.overloadPlan(ex, sessions, date, position);
 
-  /* 1. Nothing to go on. */
+  /* 1. The tables. */
+  for (const position of [2, 3, 4, 5, 6]) {
+    const p = plan([anchor], "2026-11-04", position);
+    assert.deepEqual(rows(p), WAVE1[position], `wave 1, workout ${position}`);
+  }
+  check("workouts 2-6 reproduce the wave-1 table row for row (from its workout 1 alone)");
+
+  const opener = plan([anchor], "2026-11-20", 1);
+  assert.deepEqual(rows(opener), ["7×85", "6×85", "6×82.5", "6×82.5"]);
+  assert.equal(opener.kind, "opener");
+  check("workout 1 of the next wave is the last workout 1 one step heavier — the wave-2 table's first row");
+
+  const wave2 = [anchor, session("2026-11-20", 1, [[7, 85], [6, 85], [6, 82.5], [6, 82.5]]), session("2026-12-01", 6, [[10, 70], [10, 70], [8, 70], [8, 70]])];
+  assert.deepEqual(rows(plan(wave2.slice(0, 2), "2026-11-23", 3)), ["8×85", "7×85", "7×82.5", "6×82.5"]);
+  check("the next wave is built from its own workout 1, at its own weights");
+
+  /* 2. Only the wave's workout 1 matters. */
   {
-    assert.equal(O.overloadPlan(exercise(), [], "2026-12-18"), null, "no history at all");
-    assert.equal(O.overloadPlan(exercise(), [session("2026-12-18", [[5, 85]])], "2026-12-18"), null, "today doesn't count");
-    assert.equal(
-      O.overloadPlan(exercise(), [session("2026-12-01", [[5, 85]], "squat")], "2026-12-18"),
-      null,
-      "another exercise's history doesn't count",
-    );
-    const one = O.overloadPlan(exercise(), [session("2026-12-01", [[7, 85]])], "2026-12-18");
-    assert.ok(one, "a single session is enough to start");
-    assert.equal(one.wave, 1);
-    assert.equal(one.fresh, true, "with no deload in the history the wave is a new one");
-    assert.equal(one.topWeight, 85);
-    check("with no usable history there is no plan; one session is enough to start a wave");
+    const noise = [
+      session("2026-11-02", 2, [[9, 90], [9, 90], [9, 90], [9, 90]]), // a marked later workout, heavier: ignored
+      session("2026-11-03", undefined, [[3, 120]]), // an unmarked one: ignored
+    ];
+    const clean = rows(plan([anchor], "2026-11-10", 4));
+    assert.deepEqual(rows(plan([anchor, ...noise], "2026-11-10", 4)), clean);
+    assert.deepEqual(rows(plan([...noise, anchor], "2026-11-10", 4)), clean, "the order of the list doesn't matter");
+    check("everything except the wave's workout 1 is ignored (other marks, unmarked days, order)");
+
+    const older = session("2026-10-01", 1, [[5, 70], [5, 70], [5, 65], [5, 65]]);
+    assert.deepEqual(rows(plan([older, anchor], "2026-11-10", 2)), WAVE1[2]);
+    assert.deepEqual(rows(plan([older, anchor], "2026-10-20", 2)), ["5×70", "6×70", "5×65", "5×65"]);
+    check("the newest workout 1 before the day is the anchor; planning an older day uses only what came before it");
+
+    assert.deepEqual(rows(plan([anchor], "2026-11-01", 2)), [], "the day itself is never its own anchor");
+    const later = session("2026-11-15", 1, [[8, 87.5], [8, 87.5], [8, 85], [8, 85]]);
+    assert.deepEqual(rows(plan([anchor, later], "2026-11-10", 5)), WAVE1[5], "a workout 1 from the future is ignored");
+    check("a workout 1 on the same day or later is never used");
+
+    const empty = { ...session("2026-11-05", 1, []), items: [{ exercise_id: "bench", wave_position: 1, sets: [{ warmup: true, reps: 10, weight: 60 }] }] };
+    assert.deepEqual(rows(plan([anchor, empty], "2026-11-10", 2)), WAVE1[2]);
+    const other = session("2026-11-06", 1, [[9, 50]], "squat");
+    assert.deepEqual(rows(plan([anchor, other], "2026-11-10", 2)), WAVE1[2]);
+    check("a workout 1 with nothing logged, or of another exercise, is skipped");
   }
 
-  /* 2. Weights are always loadable, for any step. */
+  /* 3. Nothing to build from. */
   {
-    for (const [step, top] of [[2.5, 85], [2, 26], [1.25, 27.5], [5, 100]]) {
-      const plan = O.overloadPlan(exercise({ weight_step: step }), repeat(3, [[7, top], [7, top], [7, top - step]]), "2026-12-18");
-      for (const s of plan.sets) {
-        assert.equal(Math.round((s.weight / step) * 1e6) % 1e6, 0, `${s.weight} is a multiple of ${step}`);
-        assert.ok(s.weight > 0 && s.reps > 0, "a target is never zero or negative");
-      }
-    }
-    const dumbbell = O.overloadPlan(
-      exercise({ id: "incline-dumbells", weight_step: 2 }),
-      repeat(3, [[8, 34], [8, 34], [7, 32]], "2026-12-01", "incline-dumbells"),
-      "2026-12-18",
-    );
-    assert.ok(dumbbell.sets.every((s) => s.weight % 2 === 0), `dumbbell targets stay on 2 kg: ${shown(dumbbell)}`);
-    check("every target weight is a multiple of the exercise's own step (2 kg for dumbbells)");
+    const none = plan([], "2026-11-10", 3);
+    assert.deepEqual(none.sets, []);
+    assert.match(none.note, /mark it as 1/);
+    const first = plan([], "2026-11-10", 1);
+    assert.deepEqual(first.sets, []);
+    assert.equal(O.planTarget(first, 0), null);
+    assert.equal(plan([anchor], "2026-11-10", 0), null);
+    assert.equal(plan([anchor], "2026-11-10", 7), null);
+    assert.equal(plan([anchor], "2026-11-10", 2.5), null);
+    check("with no workout 1 to build from the plan is empty and says so; impossible numbers give no plan");
   }
 
-  /* 3. A wave: reps climb, then a deload, then one step heavier. */
+  /* 4. Limits. */
   {
-    const history = [];
-    let date = new Date("2026-10-01T12:00:00");
-    const next = () => {
-      date.setDate(date.getDate() + 3);
-      return date.toISOString().slice(0, 10);
-    };
-    // Train 82.5 for a few sessions so the band is 7-8 reps, like the real history.
-    for (const reps of [7, 7, 8]) history.push(session(next(), [[reps, 82.5], [reps, 82.5], [7, 80], [7, 80]]));
-
-    const seen = [];
-    for (let i = 0; i < 20; i++) {
-      const day = next();
-      const plan = O.overloadPlan(exercise(), history, day);
-      seen.push(plan);
-      // Do exactly what it says.
-      history.push(session(day, plan.sets.map((s) => [s.reps, s.weight])));
-    }
-
-    const kinds = seen.map((p) => p.kind);
-    assert.ok(kinds.includes("deload"), `a wave ends in a deload: ${kinds.join(",")}`);
-    assert.ok(kinds.includes("primer") && kinds.includes("test"), `a block ends with a primer and a test: ${kinds.join(",")}`);
-    const firstDeload = kinds.indexOf("deload");
-    const deload = seen[firstDeload];
-    const before = seen[firstDeload - 1];
-    assert.ok(deload.sets[0].weight < before.sets[0].weight, "a deload is lighter than the session before it");
-    assert.ok(deload.sets[0].reps > before.sets[0].reps, "…and asks for more reps");
-    assert.ok(
-      seen[firstDeload + 1].topWeight > before.topWeight - 1e-9,
-      `the wave after a deload is at least as heavy: ${seen[firstDeload + 1].topWeight} vs ${before.topWeight}`,
-    );
-    const test = seen[kinds.indexOf("test")];
-    assert.equal(test.sets.length, 1, "the test is a single set");
-    assert.ok(test.sets[0].reps <= 5, "…of five reps or fewer");
-    const tops = seen.filter((p) => p.kind === "work").map((p) => p.topWeight);
-    assert.ok(tops[tops.length - 1] > tops[0], `the working weight goes up over a block: ${tops.join(" → ")}`);
-    assert.ok(
-      seen.every((p) => p.sets.every((s) => s.reps >= 3 && s.reps <= 15)),
-      "no target ever asks for a silly number of reps",
-    );
-    check("a wave climbs for five sessions, deloads, comes back heavier, and a block ends with a primer and a test");
+    const high = session("2026-11-01", 1, [[12, 20], [11, 20], [11, 15], [10, 15]]);
+    for (const position of [2, 3, 4, 5, 6])
+      for (const s of plan([high], "2026-11-04", position).sets) assert.ok(s.reps <= O.MAX_REPS && s.reps >= 1, `workout ${position}: ${s.reps}`);
+    assert.deepEqual(rows(plan([high], "2026-11-04", 5)), ["12×20", "12×20", "12×15", "11×15"]);
+    assert.deepEqual(rows(plan([high], "2026-11-04", 6)).slice(0, 2), ["12×17.5", "12×17.5"]);
+    const eleven = session("2026-11-01", 1, [[11, 60], [11, 60], [11, 60], [11, 60]]);
+    assert.deepEqual(rows(plan([eleven], "2026-11-04", 6)), ["12×50", "12×50", "12×50", "12×50"], "deload reps are capped too");
+    assert.deepEqual(rows(plan([high], "2026-12-01", 1)), ["12×22.5", "11×22.5", "11×17.5", "10×17.5"]);
+    check("reps never go above 12 — in the climb, the deload or the opener");
   }
 
-  /* 4. The shape of a working session matches the hand-made tables. */
+  /* 5. The deload. */
   {
-    const plan = O.overloadPlan(exercise(), repeat(2, [[7, 85], [6, 85], [7, 82.5], [6, 82.5]]), "2026-12-18");
-    assert.equal(plan.kind, "work");
-    assert.equal(plan.sets.length, 4, "one target per working set");
-    assert.equal(plan.sets[0].weight, plan.sets[1].weight, "the first two sets share the top weight");
-    assert.ok(plan.sets[2].weight < plan.sets[0].weight, "the back-off sets are lighter");
-    assert.equal(plan.sets[2].weight, plan.sets[0].weight - 2.5, "…by exactly one step");
-    assert.ok(plan.sets[1].reps <= plan.sets[0].reps, "set 2 never asks for more than set 1");
-    assert.ok(plan.sets[2].reps >= plan.sets[0].reps, "the lighter sets ask for at least as many reps");
-
-    const three = O.overloadPlan(exercise({ working_sets: 3 }), repeat(2, [[7, 85], [6, 85], [7, 82.5]]), "2026-12-18");
-    assert.equal(three.sets.length, 3, "three working sets give three targets");
-    const one = O.overloadPlan(exercise({ working_sets: 1 }), repeat(2, [[7, 85]]), "2026-12-18");
-    assert.equal(one.sets.length, 1);
-    assert.equal(one.sets[0].weight, 85, "a single working set is the top set");
-    check("a session is shaped like the plan: two sets at the top weight, the rest one step lighter");
+    // The anchor's top is 82.5: about 85 % of it is 70, and the first two sets get +3 reps, the others +1.
+    assert.deepEqual(rows(plan([anchor], "2026-11-10", 6)), WAVE1[6]);
+    // A deload already done wins: its weight is reused even when 85 % would say something else.
+    const heavy = session("2026-11-20", 1, [[7, 90], [6, 90], [6, 87.5], [6, 87.5]]);
+    const past = session("2026-11-14", 6, [[10, 67.5], [10, 67.5], [8, 67.5], [8, 67.5]]);
+    assert.deepEqual(rows(plan([anchor, past, heavy], "2026-11-30", 6)), ["10×67.5", "10×67.5", "8×67.5", "8×67.5"]);
+    check("the deload reuses the weight of the exercise's last deload, else about 85 % of the top weight");
+    // The newest deload counts.
+    const newer = session("2026-11-18", 6, [[10, 72.5], [10, 72.5], [8, 72.5], [8, 72.5]]);
+    assert.equal(plan([anchor, past, newer, heavy], "2026-11-30", 6).sets[0].weight, 72.5);
+    // A "deload" that isn't lighter than this wave's top weight is no basis for one.
+    const odd = session("2026-11-14", 6, [[10, 90], [10, 90]]);
+    assert.equal(plan([anchor, odd], "2026-11-30", 6).sets[0].weight, 70);
+    // A deload from after the day, or with nothing logged, is ignored.
+    assert.equal(plan([anchor, session("2026-12-20", 6, [[10, 65]])], "2026-11-30", 6).sets[0].weight, 70);
+    check("the newest earlier deload counts; a heavier or later one is not used");
+    const dumbbell = exercise({ id: "curl", weight_step: 2 });
+    const dbAnchor = session("2026-11-01", 1, [[10, 21], [9, 21], [9, 19], [9, 19]], "curl");
+    const dbDeload = plan([dbAnchor], "2026-11-10", 6, dumbbell);
+    assert.ok(dbDeload.sets.every((s) => Math.abs(s.weight / 2 - Math.round(s.weight / 2)) < 1e-9), "loadable with 2 kg steps");
+    check("computed weights are always loadable with the exercise's step");
   }
 
-  /* 5. Short sessions hold the wave back; a ceiling run moves it on. */
+  /* 6. Other shapes of an exercise. */
   {
-    const base = repeat(3, [[7, 85], [7, 85], [8, 82.5], [7, 82.5]], "2026-11-20");
-    const onTrack = O.overloadPlan(exercise(), base, "2026-12-18");
-    const missed = O.overloadPlan(
-      exercise(),
-      [...base, session("2026-11-23", [[5, 85], [5, 85], [6, 82.5], [6, 82.5]]), session("2026-11-26", [[5, 85], [5, 85], [6, 82.5], [6, 82.5]])],
-      "2026-12-18",
-    );
-    assert.ok(
-      missed.sets[0].reps <= onTrack.sets[0].reps,
-      `after two short sessions the target doesn't go up: ${shown(missed)} vs ${shown(onTrack)}`,
-    );
-    assert.equal(missed.topWeight, 85, "and the weight stays where it is");
-
-    // Hitting the top of the rep range twice running earns the next step, even without a deload.
-    const ceiling = [...repeat(4, [[7, 85], [7, 85], [8, 82.5], [7, 82.5]], "2026-11-20"), session("2026-11-23", [[9, 85], [9, 85], [9, 82.5], [9, 82.5]]), session("2026-11-26", [[9, 85], [9, 85], [9, 82.5], [9, 82.5]])];
-    const earned = O.overloadPlan(exercise(), ceiling, "2026-12-18");
-    assert.equal(earned.topWeight, 87.5, `the weight goes up after two sessions at the rep ceiling: ${shown(earned)}`);
-    assert.ok(earned.sets[0].reps < 9, "…and the reps start low again at the heavier weight");
-    check("two short sessions hold the weight; two at the top of the rep range earn the next step");
+    const three = session("2026-11-01", 1, [[8, 100], [7, 100], [7, 95]]);
+    assert.deepEqual(rows(plan([three], "2026-11-05", 3)), ["9×100", "8×100", "8×95"]);
+    assert.deepEqual(rows(plan([three], "2026-11-05", 6)), ["11×85", "11×85", "9×85"]);
+    const five = session("2026-11-01", 1, [[8, 100], [7, 100], [7, 95], [7, 95], [7, 95]]);
+    assert.deepEqual(rows(plan([five], "2026-11-05", 4)), ["9×100", "9×100", "8×95", "8×95", "8×95"]);
+    const one = session("2026-11-01", 1, [[5, 140]]);
+    assert.deepEqual(rows(plan([one], "2026-11-05", 3)), ["6×140"]);
+    check("any number of working sets works: the climb follows the set's column, extra sets follow the last");
+    const warm = session("2026-11-01", 1, WAVE1_FIRST);
+    warm.items[0].sets.unshift({ warmup: true, reps: 12, weight: 40 }, { warmup: true, reps: 8, weight: 100 });
+    assert.deepEqual(rows(plan([warm], "2026-11-05", 2)), WAVE1[2]);
+    check("warm-up sets are never part of the plan");
   }
 
-  /* 6. An older day shows what was planned for that day, not for today. */
+  /* 7. The suggested number. */
   {
-    const history = repeat(6, [[7, 85], [7, 85], [8, 82.5], [7, 82.5]], "2026-11-20");
-    const fourth = history[3].date;
-    const planThen = O.overloadPlan(exercise(), history, fourth);
-    const fromEarlierOnly = O.overloadPlan(exercise(), history.slice(0, 3), fourth);
-    assert.deepEqual(
-      planThen.sets,
-      fromEarlierOnly.sets,
-      "the plan for an older day uses only what came before it",
-    );
-    assert.equal(planThen.session, 4, "three sessions done, so that day was the fourth of its wave");
-    check("opening an older day plans that day, not today");
+    assert.equal(O.nextWavePosition("bench", [], "2026-11-10"), undefined);
+    assert.equal(O.nextWavePosition("bench", [anchor], "2026-11-10"), 2);
+    const s3 = session("2026-11-08", 3, WAVE1_FIRST);
+    assert.equal(O.nextWavePosition("bench", [anchor, s3], "2026-11-10"), 4);
+    assert.equal(O.nextWavePosition("bench", [anchor, s3, session("2026-11-09", 6, WAVE1_FIRST)], "2026-11-10"), 1);
+    assert.equal(O.nextWavePosition("bench", [anchor, s3], "2026-11-08"), 2, "only days before the day count");
+    assert.equal(O.nextWavePosition("squat", [anchor, s3], "2026-11-10"), undefined, "per exercise");
+    assert.equal(O.nextWavePosition("bench", [session("2026-11-08", undefined, WAVE1_FIRST), session("2026-11-02", 2, WAVE1_FIRST)], "2026-11-10"), 3, "unmarked days are skipped");
+    check("the number offered next is the last marked one plus 1, and 1 again after the deload");
+    assert.equal(O.validPosition(1), 1);
+    assert.equal(O.validPosition(6), 6);
+    for (const bad of [0, 7, -1, 1.5, "2", null, undefined, NaN]) assert.equal(O.validPosition(bad), undefined);
+    check("only whole numbers 1-6 are positions");
   }
 
-  /* 7. The real workbook history. */
+  /* 8. Labels. */
   {
-    const wbOut = path.join(ROOT, ".tmp", "overload-workbook.cjs");
-    await esbuild.build({
-      entryPoints: [path.join(ROOT, "src", "lib", "workbook.ts")],
-      bundle: true,
-      format: "cjs",
-      platform: "node",
-      target: "node22",
-      outfile: wbOut,
-      logLevel: "warning",
-    });
-    const W = require(wbOut);
-    const parsed = W.parseWorkbook(await readXlsxFile(WORKBOOK));
-    const sessions = parsed.sessions.map((s) => ({ date: s.date, template_id: null, notes: null, items: s.items }));
-    const steps = {
-      "incline-dumbells": 2,
-      "overhead-press-db": 2,
-      "lat-raises": 2,
-      "lat-raises-dumbells": 2,
-      "rotating-biceps-curls-dumbells": 2,
-      "incline-curls": 2,
-      "incline-dumbell-curls": 2,
-    };
-    // The workbook has been renamed over time, so take whichever spelling it holds.
-    const planned = [
-      ["bench"],
-      ["squat"],
-      ["rotating-biceps-curls-dumbells"],
-      ["preacher-curls"],
-      ["tricep-pushdowns", "triceps-pulldowns-ropes"],
-      ["incline-dumbells"],
-      ["overhead-press-db"],
-    ].map((names) => names.find((n) => parsed.exercises.some((e) => e.id === n)));
-
-    for (const id of planned) {
-      const raw = parsed.exercises.find((e) => e.id === id);
-      assert.ok(raw, `one of the planned exercises is in the workbook (${id})`);
-      const ex = exercise({ ...raw, order_index: 0, weight_step: steps[id] ?? 2.5, overload: true });
-      const done = sessions.filter((s) => s.items.some((i) => i.exercise_id === id));
-      const top = Math.max(
-        ...done.flatMap((s) => s.items.find((i) => i.exercise_id === id).sets.filter((x) => !x.warmup && x.weight != null).map((x) => x.weight)),
-      );
-
-      // Plan 12 sessions forward, doing exactly what it says each time.
-      let history = sessions.slice();
-      let date = new Date("2026-12-18T12:00:00");
-      const plans = [];
-      for (let i = 0; i < 12; i++) {
-        const day = date.toISOString().slice(0, 10);
-        const plan = O.overloadPlan(ex, history, day);
-        assert.ok(plan, `${id} has a plan for ${day}`);
-        plans.push(plan);
-        history = [...history, session(day, plan.sets.map((s) => [s.reps, s.weight]), id)];
-        date.setDate(date.getDate() + 3);
-      }
-      const step = ex.weight_step;
-      for (const plan of plans)
-        for (const s of plan.sets) {
-          assert.equal(Math.round((s.weight / step) * 1e6) % 1e6, 0, `${id}: ${s.weight} kg is loadable`);
-          assert.ok(s.reps >= 3 && s.reps <= 20, `${id}: ${s.reps} reps is sensible`);
-          assert.ok(
-            s.weight <= top * 1.25 + step,
-            `${id}: ${s.weight} kg stays near what has actually been lifted (${top} kg)`,
-          );
-        }
-      const working = plans.filter((p) => p.kind === "work");
-      assert.ok(working.length >= 6, `${id}: most sessions are normal working sessions`);
-      assert.ok(
-        Math.max(...working.map((p) => p.topWeight)) >= Math.min(...working.map((p) => p.topWeight)),
-        `${id}: the working weight never goes backwards within a block`,
-      );
-      assert.ok(plans.some((p) => p.kind === "deload"), `${id}: a deload is planned within 12 sessions`);
-    }
-
-    // The bench plan next to the hand-made table: the same top weight, reps from his own range.
-    const bench = exercise({ ...parsed.exercises.find((e) => e.id === "bench"), order_index: 0, weight_step: 2.5, overload: true });
-    const benchPlan = O.overloadPlan(bench, sessions, "2026-12-18");
-    assert.equal(benchPlan.sets[0].weight, 85, `the bench top set is at 85 kg, as planned by hand: ${shown(benchPlan)}`);
-    assert.ok(benchPlan.sets[0].reps >= 4 && benchPlan.sets[0].reps <= 8, `…for the reps he works in: ${shown(benchPlan)}`);
-    assert.equal(benchPlan.sets[2].weight, 82.5, "…with the back-off sets one step lower");
-    check("over the real workbook history every plan is loadable, sensible, and matches the hand-made bench table");
+    assert.equal(plan([anchor], "2026-11-10", 3).label, "workout 3 of 6");
+    assert.equal(plan([anchor], "2026-11-10", 6).label, "workout 6 of 6 · deload");
+    assert.equal(plan([anchor], "2026-11-10", 3).anchorDate, "2026-11-01");
+    assert.equal(plan([anchor], "2026-11-10", 1).anchorDate, null);
+    assert.equal(O.roundToStep(70.125, 2.5), 70);
+    assert.equal(O.weightStepOf({ weight_step: undefined }), 2.5);
+    check("labels and the anchor's date are filled in");
   }
 
   console.log(`\n${passed} checks passed.`);
 }
 
 main().catch((e) => {
-  process.stderr.write(`\nFAILED: ${e instanceof Error ? e.stack || e.message : e}\n`);
-  if (e && e.expected !== undefined) process.stderr.write(`expected: ${JSON.stringify(e.expected)}\nactual:   ${JSON.stringify(e.actual)}\n`);
-  process.exitCode = 1;
+  console.error(e);
+  process.exit(1);
 });

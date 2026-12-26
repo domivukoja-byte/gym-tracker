@@ -7,7 +7,15 @@ import type { SessionDraft } from "../lib/api";
 import type { Exercise, SetEntry } from "../lib/types";
 import { GROUP_COLORS } from "../lib/types";
 import { addDays, estimate1RM, fmtDate, fmtKg, ghostFor, personalRecords, todayISO } from "../lib/fitness";
-import { overloadPlan, planTarget, weightStepOf, type OverloadPlan } from "../lib/overload";
+import {
+  DELOAD_POSITION,
+  WAVE_WORKOUTS,
+  nextWavePosition,
+  overloadPlan,
+  planTarget,
+  weightStepOf,
+  type OverloadPlan,
+} from "../lib/overload";
 import { clearDraft, filledKey, loadDraft, markSynced, pickDraft, pruneDrafts, saveDraft } from "../lib/draftCache";
 
 function buildRows(ex: Exercise): SetEntry[] {
@@ -21,7 +29,11 @@ function cloneDraft(d: SessionDraft): SessionDraft {
   return {
     template_id: d.template_id,
     notes: d.notes,
-    items: d.items.map((i) => ({ exercise_id: i.exercise_id, sets: i.sets.map((s) => ({ ...s })) })),
+    items: d.items.map((i) => ({
+      exercise_id: i.exercise_id,
+      sets: i.sets.map((s) => ({ ...s })),
+      ...(i.wave_position !== undefined ? { wave_position: i.wave_position } : {}),
+    })),
   };
 }
 
@@ -115,16 +127,23 @@ export default function LogWorkout() {
     return map;
   }, [sessions, date]);
 
-  /** For exercises with the wave plan switched on: what to aim for in this session. */
+  /** For exercises with the wave plan switched on: what to aim for, given the workout number picked for each. */
   const plans = useMemo(() => {
     const map = new Map<string, OverloadPlan>();
-    for (const ex of exercises) {
-      if (!ex.overload) continue;
-      const plan = overloadPlan(ex, sessions, date);
+    for (const it of draft?.items ?? []) {
+      const ex = exMap.get(it.exercise_id);
+      if (!ex?.overload || it.wave_position === undefined) continue;
+      const plan = overloadPlan(ex, sessions, date, it.wave_position);
       if (plan) map.set(ex.id, plan);
     }
     return map;
-  }, [exercises, sessions, date]);
+  }, [draft, exMap, sessions, date]);
+
+  /** The workout number a new exercise card starts on: the one after the exercise's last marked workout. */
+  const startPosition = (ex: Exercise): { wave_position?: number } => {
+    const p = ex.overload ? nextWavePosition(ex.id, sessions, date) : undefined;
+    return p === undefined ? {} : { wave_position: p };
+  };
 
   /** The suggested reps × kg for a row: the wave's target where there is one, else last session's. */
   const suggestionFor = useCallback(
@@ -159,7 +178,11 @@ export default function LogWorkout() {
         template_id: d.template_id,
         notes: d.notes,
         items: d.items
-          .map((it) => ({ exercise_id: it.exercise_id, sets: it.sets.filter((s) => s.reps != null || s.weight != null) }))
+          .map((it) => ({
+            exercise_id: it.exercise_id,
+            sets: it.sets.filter((s) => s.reps != null || s.weight != null),
+            ...(it.wave_position !== undefined ? { wave_position: it.wave_position } : {}),
+          }))
           .filter((it) => it.sets.length > 0),
       };
       const key = filledKey(body);
@@ -217,7 +240,7 @@ export default function LogWorkout() {
           const ex = exMap.get(it.exercise_id)!;
           const warmups = Array.from({ length: ex.warmup_slots }, (): SetEntry => ({ warmup: true, reps: null, weight: null }));
           const working = Array.from({ length: Math.max(1, it.target_sets) }, (): SetEntry => ({ warmup: false, reps: null, weight: null }));
-          return { exercise_id: it.exercise_id, sets: [...warmups, ...working] };
+          return { exercise_id: it.exercise_id, sets: [...warmups, ...working], ...startPosition(ex) };
         });
     });
     setDone({});
@@ -227,7 +250,8 @@ export default function LogWorkout() {
     const ex = exMap.get(exId);
     if (!ex) return;
     mutate((d) => {
-      if (!d.items.some((i) => i.exercise_id === exId)) d.items.push({ exercise_id: exId, sets: buildRows(ex) });
+      if (!d.items.some((i) => i.exercise_id === exId))
+        d.items.push({ exercise_id: exId, sets: buildRows(ex), ...startPosition(ex) });
     });
     setShowAdd(false);
   };
@@ -242,6 +266,13 @@ export default function LogWorkout() {
         return next;
       });
   };
+
+  /** Says which workout of its wave this exercise is today (tapping the chosen number again clears it). */
+  const setPosition = (i: number, position: number | undefined) =>
+    mutate((d) => {
+      if (position === undefined) delete d.items[i].wave_position;
+      else d.items[i].wave_position = position;
+    });
 
   const updateSet = (i: number, j: number, patch: Partial<SetEntry>) =>
     mutate((d) => Object.assign(d.items[i].sets[j], patch));
@@ -401,11 +432,43 @@ export default function LogWorkout() {
                 </div>
               </div>
 
-              {plan && (
-                <div className="flex items-baseline gap-2 border-b border-line bg-amber-500/5 px-3 py-1.5">
-                  <TrendingUp className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
-                  <span className="text-[11px] font-medium text-amber-300/90">{plan.label}</span>
-                  <span className="hidden min-w-0 truncate text-[11px] text-stone-500 sm:inline">{plan.note}</span>
+              {ex.overload && (
+                <div className="space-y-1.5 border-b border-line bg-amber-500/5 px-3 py-2">
+                  <div className="flex items-center gap-2">
+                    <TrendingUp className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+                    <span className="text-[11px] font-medium text-amber-300/90">Workout in wave</span>
+                    <div className="ml-auto flex items-center gap-1" role="group" aria-label={`Workout of the wave for ${ex.name}`}>
+                      {Array.from({ length: WAVE_WORKOUTS }, (_, k) => k + 1).map((n) => {
+                        const on = item.wave_position === n;
+                        return (
+                          <button
+                            key={n}
+                            type="button"
+                            aria-pressed={on}
+                            aria-label={n === DELOAD_POSITION ? `Workout ${n}, the deload` : `Workout ${n}`}
+                            onClick={() => setPosition(i, on ? undefined : n)}
+                            className={`h-8 rounded-md px-2 text-xs font-semibold ${n === DELOAD_POSITION ? "" : "min-w-8"} ${
+                              on ? "bg-amber-500 text-black" : "bg-black/30 text-stone-400 hover:text-white"
+                            }`}
+                          >
+                            {n === DELOAD_POSITION ? "Deload" : n}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <p className="text-[11px] leading-snug text-stone-500">
+                    {plan ? (
+                      <>
+                        <span className="font-medium text-amber-300/90">{plan.label}</span>
+                        {plan.anchorDate ? ` · from your workout 1 on ${fmtDate(plan.anchorDate, { day: "numeric", month: "short" })}` : ""}
+                        {" — "}
+                        {plan.note}
+                      </>
+                    ) : (
+                      "Pick which workout of the wave this is to get targets."
+                    )}
+                  </p>
                 </div>
               )}
 

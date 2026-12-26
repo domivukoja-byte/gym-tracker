@@ -256,8 +256,9 @@ function ExerciseModal({
           <span className="min-w-0">
             <span className="block text-xs font-semibold text-stone-200">Progressive overload plan</span>
             <span className="block text-[11px] text-stone-500">
-              Suggest reps × kg from a wave: five sessions of climbing reps, then a deload, then one step heavier.
-              Every third wave ends with a primer and a test. Without this, the log suggests your last session again.
+              Plan in waves of six workouts: five that climb in reps, then a deload. While logging you pick which
+              workout of the wave it is; workout 1 is yours to set and the rest are built from it. Without this, the
+              log suggests your last session again.
             </span>
           </span>
         </label>

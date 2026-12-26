@@ -26,7 +26,7 @@ interface Cached {
 }
 
 interface Filled {
-  items: { exercise_id: string; sets: { warmup: boolean; reps: number | null; weight: number | null }[] }[];
+  items: { exercise_id: string; wave_position?: number; sets: { warmup: boolean; reps: number | null; weight: number | null }[] }[];
 }
 
 /** A comparable fingerprint of what the server would hold: filled sets only, no empty rows or exercises. */
@@ -35,6 +35,8 @@ export function filledKey(d: Filled | null | undefined): string {
     .map((i) => ({
       e: i.exercise_id,
       s: i.sets.filter((s) => s.reps != null || s.weight != null).map((s) => [s.warmup ? 1 : 0, s.reps, s.weight]),
+      // Which workout of the wave it was counts as content, but only when there is one (older keys stay valid).
+      ...(i.wave_position !== undefined ? { p: i.wave_position } : {}),
     }))
     .filter((i) => i.s.length > 0);
   return JSON.stringify(items);

@@ -365,6 +365,32 @@ async function main() {
     const empty = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body;
     assert.equal(empty.sessions.find((s) => s.date === "2026-10-16"), undefined);
     check("an empty payload clears the day");
+
+    // Which workout of its wave an exercise was: kept when it is a whole number 1-6, dropped otherwise.
+    const waved = {
+      template_id: null,
+      notes: null,
+      items: [
+        { exercise_id: "squat", wave_position: 6, sets: [{ warmup: false, reps: 10, weight: 70 }] },
+        { exercise_id: "abs", wave_position: 7, sets: [{ warmup: false, reps: 12, weight: 5 }] },
+        { exercise_id: "bench", wave_position: 2.5, sets: [{ warmup: false, reps: 7, weight: 80 }] },
+        { exercise_id: "pullups", wave_position: "3", sets: [{ warmup: false, reps: 8, weight: 0 }] },
+      ],
+    };
+    assert.equal((await call(req("PUT", "/api/sessions/2026-10-17", { body: waved }))).status, 200);
+    const wavedBack = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.sessions.find((x) => x.date === "2026-10-17");
+    assert.deepEqual(
+      wavedBack.items.map((i) => [i.exercise_id, i.wave_position]),
+      [["squat", 6], ["abs", undefined], ["bench", undefined], ["pullups", undefined]],
+    );
+    assert.ok(!("wave_position" in wavedBack.items[1]), "an invalid number is not stored at all");
+    // Saving the same day again with the numbers changed stores the new ones.
+    waved.items[0].wave_position = 1;
+    await call(req("PUT", "/api/sessions/2026-10-17", { body: waved }));
+    const again = (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.sessions.find((x) => x.date === "2026-10-17");
+    assert.equal(again.items[0].wave_position, 1);
+    await call(req("DELETE", "/api/sessions/2026-10-17"));
+    check("a workout keeps its wave number when it is 1-6, and drops anything else");
   }
 
   // 10. Validation mirrors the Worker.
@@ -590,6 +616,23 @@ async function main() {
 
   // 14. Import validation and hostile payloads.
   {
+    // Wave numbers survive a restore from a backup, and a spreadsheet import (which has none) keeps the day's own.
+    {
+      const day = (extra) => ({
+        sessions: [{ date: "2026-10-18", items: [{ exercise_id: "squat", ...extra, sets: [{ warmup: false, reps: 6, weight: 100 }] }] }],
+      });
+      assert.equal((await call(req("POST", "/api/import", { body: day({ wave_position: 4 }) }))).status, 200);
+      const read = async () =>
+        (await jsonAfter(await call(req("GET", "/api/bootstrap")))).body.sessions.find((x) => x.date === "2026-10-18").items[0].wave_position;
+      assert.equal(await read(), 4);
+      assert.equal((await call(req("POST", "/api/import", { body: day({}) }))).status, 200);
+      assert.equal(await read(), 4, "an import without wave numbers leaves the day's number alone");
+      assert.equal((await call(req("POST", "/api/import", { body: day({ wave_position: 99 }) }))).status, 200);
+      assert.equal(await read(), 4, "an impossible number is ignored");
+      await call(req("DELETE", "/api/sessions/2026-10-18"));
+      check("wave numbers are restored from a backup and kept through a spreadsheet import");
+    }
+
     assert.equal((await call(req("POST", "/api/import", { body: { sessions: "nope" } }))).status, 400);
     assert.equal((await call(req("POST", "/api/import", { body: {} }))).status, 400);
     assert.equal((await call(req("POST", "/api/import", { body: "nope" }))).status, 400);
