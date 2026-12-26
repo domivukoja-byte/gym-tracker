@@ -50,6 +50,13 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export type SessionDraft = Omit<Session, "date">;
 
+/** A workout whose wave number the server changed because another workout of the exercise was marked. */
+export interface WaveChange {
+  date: string;
+  exercise_id: string;
+  wave_position: number;
+}
+
 /** Netlify caps a function request body at ~6 MB; fail clearly well before that. */
 const MAX_IMPORT_BYTES = 4_000_000;
 
@@ -129,7 +136,7 @@ export const api = {
 
   bootstrap: () => req<Bootstrap>("/api/bootstrap"),
   saveSession: (date: string, draft: SessionDraft) =>
-    req<{ ok: true }>(`/api/sessions/${date}`, { method: "PUT", body: JSON.stringify(draft) }),
+    req<{ ok: true; waves?: WaveChange[] }>(`/api/sessions/${date}`, { method: "PUT", body: JSON.stringify(draft) }),
   deleteSession: (date: string) =>
     req<{ ok: true }>(`/api/sessions/${date}`, { method: "DELETE" }),
 

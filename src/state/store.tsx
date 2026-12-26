@@ -116,10 +116,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
     async (date: string, draft: SessionDraft): Promise<boolean> => {
       setSaveState("saving");
       try {
-        await handle(() => api.saveSession(date, draft));
+        const saved = await handle(() => api.saveSession(date, draft));
+        // Marking a workout numbers the exercise's other workouts too; mirror what the server did.
+        const waves = new Map((saved.waves ?? []).map((w) => [`${w.date}:${w.exercise_id}`, w.wave_position]));
         setData((cur) => {
           if (!cur) return cur;
-          const sessions = [...cur.sessions.filter((s) => s.date !== date)];
+          const sessions = [
+            ...cur.sessions
+              .filter((s) => s.date !== date)
+              .map((s) =>
+                waves.size === 0 || !s.items.some((i) => waves.has(`${s.date}:${i.exercise_id}`))
+                  ? s
+                  : {
+                      ...s,
+                      items: s.items.map((i) => {
+                        const n = waves.get(`${s.date}:${i.exercise_id}`);
+                        return n === undefined ? i : { ...i, wave_position: n };
+                      }),
+                    },
+              ),
+          ];
           if (draft.items.length > 0)
             sessions.push({ date, template_id: draft.template_id ?? null, notes: draft.notes ?? null, items: draft.items });
           sessions.sort((a, b) => a.date.localeCompare(b.date));

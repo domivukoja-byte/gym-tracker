@@ -391,6 +391,78 @@ async function main() {
     assert.equal(again.items[0].wave_position, 1);
     await call(req("DELETE", "/api/sessions/2026-10-17"));
     check("a workout keeps its wave number when it is 1-6, and drops anything else");
+
+    // Marking one workout numbers the exercise's others around it, in both directions (a fresh account).
+    {
+      const otherLogin = await call(req("POST", "/api/login", { body: { username: OTHER, password: OTHER_PASSWORD } }), "10.0.0.3");
+      assert.equal(otherLogin.status, 200);
+      const otherCookie = (otherLogin.headers.get("set-cookie") ?? "").split(";")[0];
+      const as = (method, pathname, body) => call(req(method, pathname, { cookie: otherCookie, ...(body ? { body } : {}) }));
+      const work = (id, reps, extra = {}) => ({
+        exercise_id: id,
+        ...extra,
+        sets: [{ warmup: true, reps: 10, weight: 40 }, { warmup: false, reps, weight: 80 }],
+      });
+      const day = (date, items) => as("PUT", `/api/sessions/${date}`, { template_id: null, notes: null, items });
+      const read = async () => (await jsonAfter(await as("GET", "/api/bootstrap"))).body.sessions;
+      const positions = async (id) => Object.fromEntries((await read()).filter((x) => x.items.some((i) => i.exercise_id === id)).map((x) => [x.date, x.items.find((i) => i.exercise_id === id).wave_position]));
+
+      const days = ["2026-10-20", "2026-10-22", "2026-10-24", "2026-10-26", "2026-10-28", "2026-10-30"];
+      for (const [n, d] of days.entries()) assert.equal((await day(d, [work("dips", 6 + (n % 2))])).status, 200);
+      assert.equal((await day("2026-10-25", [work("pullups", 5)])).status, 200);
+      // A day with only a warm-up logged is not a workout.
+      assert.equal((await day("2026-10-27", [{ exercise_id: "dips", sets: [{ warmup: true, reps: 10, weight: 40 }] }])).status, 200);
+      assert.deepEqual(await positions("dips"), Object.fromEntries([...days, "2026-10-27"].sort().map((d) => [d, undefined])));
+
+      // Mark the 4th workout as 4: the ones before count down, the ones after count up.
+      let res = await jsonAfter(await day("2026-10-26", [work("dips", 7, { wave_position: 4 })]));
+      assert.equal(res.res.status, 200);
+      assert.deepEqual(
+        res.body.waves.map((w) => [w.date, w.exercise_id, w.wave_position]).sort(),
+        [["2026-10-20", "dips", 1], ["2026-10-22", "dips", 2], ["2026-10-24", "dips", 3], ["2026-10-28", "dips", 5], ["2026-10-30", "dips", 6]],
+      );
+      assert.deepEqual(await positions("dips"), {
+        "2026-10-20": 1, "2026-10-22": 2, "2026-10-24": 3, "2026-10-26": 4, "2026-10-27": undefined, "2026-10-28": 5, "2026-10-30": 6,
+      });
+      assert.equal((await positions("pullups"))["2026-10-25"], undefined, "another exercise is not touched");
+      check("marking a workout numbers the exercise's other workouts before and after it");
+
+      // Saving the same number again, or only editing the sets, leaves the history alone.
+      res = await jsonAfter(await day("2026-10-26", [work("dips", 7, { wave_position: 4 })]));
+      assert.equal(res.body.waves, undefined);
+      res = await jsonAfter(await day("2026-10-24", [work("dips", 9, { wave_position: 3 })]));
+      assert.equal(res.body.waves, undefined, "editing a day's sets without changing its number renumbers nothing");
+      res = await jsonAfter(await day("2026-10-22", [work("dips", 7)]));
+      assert.equal(res.body.waves, undefined, "dropping a number renumbers nothing");
+      await day("2026-10-22", [work("dips", 7, { wave_position: 2 })]);
+      check("the same number again, an edit of the sets, or clearing a number leaves the others alone");
+
+      // Changing a number re-bases everything: the 5th workout becomes the deload, the ones around it follow.
+      res = await jsonAfter(await day("2026-10-28", [work("dips", 6, { wave_position: 6 })]));
+      assert.deepEqual(await positions("dips"), {
+        "2026-10-20": 2, "2026-10-22": 3, "2026-10-24": 4, "2026-10-26": 5, "2026-10-27": undefined, "2026-10-28": 6, "2026-10-30": 1,
+      });
+      assert.equal(res.body.waves.length, 5);
+      check("changing a number by hand renumbers the rest of the history to match");
+
+      // The count goes round: before a 1 comes the deload of the wave before it.
+      await day("2026-10-22", [work("dips", 7, { wave_position: 1 })]);
+      assert.deepEqual(await positions("dips"), {
+        "2026-10-20": 6, "2026-10-22": 1, "2026-10-24": 2, "2026-10-26": 3, "2026-10-27": undefined, "2026-10-28": 4, "2026-10-30": 5,
+      });
+      check("the numbering goes round the six (1 is preceded by the previous wave's 6)");
+
+      // Another exercise is numbered on its own, and the days' other data is untouched.
+      await day("2026-10-25", [work("pullups", 5, { wave_position: 2 })]);
+      assert.deepEqual(await positions("pullups"), { "2026-10-25": 2 });
+      assert.equal((await positions("dips"))["2026-10-26"], 3);
+      const kept = (await read()).find((x) => x.date === "2026-10-24");
+      assert.deepEqual(kept.items[0].sets, [{ warmup: true, reps: 10, weight: 40 }, { warmup: false, reps: 9, weight: 80 }]);
+      assert.equal(kept.template_id, null);
+      check("each exercise is numbered separately, and renumbering never touches the sets");
+
+      for (const d of [...days, "2026-10-25", "2026-10-27"]) await as("DELETE", `/api/sessions/${d}`);
+    }
   }
 
   // 10. Validation mirrors the Worker.

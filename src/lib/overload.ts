@@ -3,7 +3,8 @@
  *
  * A wave is six workouts: five working workouts that climb in reps, then a deload. The app does
  * not guess where in the wave you are — while logging you say which workout of the wave it is
- * (1-5, or 6 for the deload), and that number is saved with the workout.
+ * (1-5, or 6 for the deload), and that number is saved with the workout. The server then numbers the
+ * exercise's other workouts to match (`renumberWaves` in `netlify/lib/state.ts`), so marking one is enough.
  *
  *   workout 1     the one you set yourself. It anchors the wave: everything else is built from the
  *                 latest workout marked 1 before the day being logged, and from nothing else.
@@ -11,7 +12,8 @@
  *                 with every weight one step heavier and the same reps.
  *   workouts 2-5  the anchor's weights, with the reps climbing a little more each time (the ladder
  *                 below, which is the one of the hand-made tables). Never above MAX_REPS.
- *   workout 6     a deload: the same weight as the exercise's last deload (about 85 % of the
+ *   workout 6     a deload: the same weight as the exercise's last deload when that was clearly
+ *                 lighter than this wave's top weight (about 85 % of the
  *                 anchor's top weight when there has been none), for the anchor's first-set reps
  *                 plus three on the first two sets and plus one on the rest.
  *
@@ -30,6 +32,8 @@ export const DELOAD_POSITION = WAVE_WORKOUTS;
 export const MAX_REPS = 12;
 /** Deload weight when the exercise has never had one: this share of the wave's top weight. */
 const DELOAD_FRACTION = 0.85;
+/** A past deload's weight is only reused when it is at most this share of the wave's top weight. */
+const DELOAD_REUSE_LIMIT = 0.9;
 /** Deload reps against the anchor's first-set reps: the first two sets, then the others. */
 const DELOAD_EXTRA_REPS = 3;
 const DELOAD_BACKOFF_EXTRA_REPS = 1;
@@ -187,8 +191,9 @@ export function overloadPlan(exercise: Exercise, sessions: Session[], date: stri
     const top = Math.max(...anchor.sets.map((s) => s.weight));
     const last = latestAt(sessions, exercise.id, date, DELOAD_POSITION);
     const lastWeight = last ? Math.max(...last.sets.map((s) => s.weight)) : 0;
-    // The weight of the last deload, unless it would not be lighter than this wave's top weight.
-    const reuse = lastWeight > 0 && lastWeight < top - EPS;
+    // The weight of the last deload, unless it isn't clearly lighter than this wave's top weight
+    // (a workout numbered 6 by mistake or by renumbering is not a deload).
+    const reuse = lastWeight > 0 && lastWeight <= top * DELOAD_REUSE_LIMIT + EPS;
     const weight = reuse ? lastWeight : Math.max(step, roundToStep(top * DELOAD_FRACTION, step));
     return {
       position: pos,

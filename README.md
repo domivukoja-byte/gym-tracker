@@ -134,6 +134,15 @@ a deload. The app does not guess where in the wave you are — each exercise wit
 is saved with that day's workout; it starts on the number after the exercise's last one (1 after a
 deload). Tap the chosen number again to clear it.
 
+**Marking one workout numbers the rest.** When a workout gets a number that is new or different, every
+other workout of that exercise is numbered to match: the ones before count down from it (3, 2, 1, then
+6 and 5 of the wave before …), the ones after count up (5, 6, then 1 of the next wave …). Changing the
+number of any workout later re-bases all of them the same way. Only days with a completed working set
+of the exercise count as workouts; warm-up-only days, other exercises and the sets themselves are never
+touched, and saving a day without changing its number (or just editing its sets) renumbers nothing.
+If you repeat a workout on purpose (a row you didn't finish) and give it the same number again, the
+numbers before it therefore shift down by one.
+
 The targets are built from **one workout only: the latest one marked 1 before the day** (open an
 older day and mark it 1 if the wave started before you used the buttons). Nothing else in the history
 is read.

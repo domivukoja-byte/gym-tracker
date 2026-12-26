@@ -95,6 +95,44 @@ function forget(state: AppState, kind: keyof ChangeTimes, key: string): void {
 /** Workouts in an overload wave: five working ones and the deload (see `src/lib/overload.ts`). */
 export const WAVE_WORKOUTS = 6;
 
+/** One workout whose wave number was changed by renumbering the exercise's history. */
+export interface WaveChange {
+  date: string;
+  exercise_id: string;
+  wave_position: number;
+}
+
+/** A workout of an exercise: the day has at least one completed working set of it. */
+const hasWorkingSets = (item: SessionItem): boolean => item.sets.some((s) => !s.warmup && s.reps != null && s.weight != null);
+
+/** The number `steps` workouts after (or, negative, before) workout `from` of the wave, counting round the six. */
+const wavePositionAt = (from: number, steps: number): number => ((((from - 1 + steps) % WAVE_WORKOUTS) + WAVE_WORKOUTS) % WAVE_WORKOUTS) + 1;
+
+/**
+ * Numbers every other workout of the exercise to match the one just marked: the workouts before it
+ * count down from it (3, 2, 1, then the deload of the wave before, 5, 4 …) and the ones after it count
+ * up (5, 6, then 1 of the next wave …). Only days that have working sets of the exercise are workouts;
+ * the marked day itself is left alone. Returns what changed, and notes the change for the sync.
+ */
+function renumberWaves(state: AppState, exerciseId: string, date: string, position: number): WaveChange[] {
+  const workouts = state.sessions
+    .filter((s) => s.date !== date && s.items.some((i) => i.exercise_id === exerciseId && hasWorkingSets(i)))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const earlier = workouts.filter((s) => s.date < date).reverse(); // nearest first
+  const later = workouts.filter((s) => s.date > date);
+  const changes: WaveChange[] = [];
+  const set = (session: Session, wave_position: number) => {
+    const item = session.items.find((i) => i.exercise_id === exerciseId)!;
+    if (item.wave_position === wave_position) return;
+    item.wave_position = wave_position;
+    touch(state, "sessions", session.date);
+    changes.push({ date: session.date, exercise_id: exerciseId, wave_position });
+  };
+  earlier.forEach((s, k) => set(s, wavePositionAt(position, -(k + 1))));
+  later.forEach((s, k) => set(s, wavePositionAt(position, k + 1)));
+  return changes;
+}
+
 /** A workout's number in its wave: a whole number 1-6, otherwise nothing. */
 export function readWavePosition(raw: unknown): number | undefined {
   return typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= WAVE_WORKOUTS ? raw : undefined;
@@ -314,7 +352,7 @@ interface SessionPayload {
   }[];
 }
 
-export async function saveSession(user: string, date: string, body: unknown): Promise<Result<null>> {
+export async function saveSession(user: string, date: string, body: unknown): Promise<Result<{ waves: WaveChange[] } | null>> {
   if (!dateOk(date)) return fail(400, "Bad date");
   const p = body as SessionPayload | null;
   if (!p || !Array.isArray(p.items) || p.items.length > 100) return fail(400, "Bad payload");
@@ -358,8 +396,21 @@ export async function saveSession(user: string, date: string, body: unknown): Pr
     else forget(state, "sessions", date);
   }
 
+  /*
+   * Marking a workout as number N of its wave numbers the exercise's other workouts around it, in
+   * both directions, so a number set (or changed) here is all it takes. Only a number that is new or
+   * different from what the day had triggers it: saving the same day again, or editing its sets,
+   * leaves the rest of the history alone.
+   */
+  const waves: WaveChange[] = [];
+  for (const item of next?.items ?? []) {
+    if (item.wave_position === undefined) continue;
+    const had = previous?.items.find((i) => i.exercise_id === item.exercise_id)?.wave_position;
+    if (had !== item.wave_position) waves.push(...renumberWaves(state, item.exercise_id, date, item.wave_position));
+  }
+
   await writeDoc(stateKey(user), state);
-  return ok(null);
+  return ok(waves.length ? { waves } : null);
 }
 
 export async function deleteSession(user: string, date: string): Promise<Result<null>> {

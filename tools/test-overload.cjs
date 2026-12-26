@@ -165,6 +165,9 @@ async function main() {
     // A "deload" that isn't lighter than this wave's top weight is no basis for one.
     const odd = session("2026-11-14", 6, [[10, 90], [10, 90]]);
     assert.equal(plan([anchor, odd], "2026-11-30", 6).sets[0].weight, 70);
+    // Only a clearly lighter workout counts as a deload: up to 90 % of the top weight (74.25 of 82.5).
+    assert.equal(plan([anchor, session("2026-11-14", 6, [[10, 72.5], [10, 72.5]])], "2026-11-30", 6).sets[0].weight, 72.5);
+    assert.equal(plan([anchor, session("2026-11-14", 6, [[8, 80], [8, 80]])], "2026-11-30", 6).sets[0].weight, 70, "a heavy workout numbered 6 by renumbering is not a deload");
     // A deload from after the day, or with nothing logged, is ignored.
     assert.equal(plan([anchor, session("2026-12-20", 6, [[10, 65]])], "2026-11-30", 6).sets[0].weight, 70);
     check("the newest earlier deload counts; a heavier or later one is not used");
