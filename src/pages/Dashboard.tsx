@@ -12,7 +12,7 @@ import {
 import { Play, Trophy } from "lucide-react";
 import type { MuscleGroup } from "../lib/types";
 import { useData, useSessions } from "../state/store";
-import { e1rmSeries, fmtDate, fmtKg, groupSplit, heatLevel, personalRecords, todayISO, trainingCalendar } from "../lib/fitness";
+import { e1rmRecords, e1rmSeries, fmtDate, fmtKg, groupSplit, heatLevel, personalRecords, todayISO, trainingCalendar } from "../lib/fitness";
 
 const AXIS = { stroke: "#78716c", fontSize: 11 };
 const tooltipStyle = {
@@ -66,7 +66,7 @@ export default function Dashboard() {
   }, [exercises, sessions, exId]);
 
   const e1rmPoints = useMemo(
-    () => (chartEx ? e1rmSeries(sessions, chartEx) : []),
+    () => (chartEx ? e1rmRecords(e1rmSeries(sessions, chartEx)) : []),
     [sessions, chartEx],
   );
 
@@ -156,7 +156,9 @@ export default function Dashboard() {
         {/* e1RM trend */}
         <section className="card p-4 lg:col-span-3">
           <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-white">Estimated 1RM trend</h2>
+            <h2 className="text-sm font-semibold text-white">
+              Estimated 1RM trend <span className="font-normal text-stone-500">· new highs only</span>
+            </h2>
             <select
               className="field max-w-[190px] truncate"
               value={chartEx?.id ?? ""}

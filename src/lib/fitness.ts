@@ -117,6 +117,22 @@ export function e1rmSeries(sessions: Session[], exercise: Exercise) {
   return pts;
 }
 
+/**
+ * Only the sessions that set a new best: each point is higher than every earlier one (and so higher
+ * than the point before it). The first session with a usable set always counts. Ties don't count.
+ */
+export function e1rmRecords<T extends { e1rm: number }>(points: T[]): T[] {
+  const out: T[] = [];
+  let best = -Infinity;
+  for (const p of points) {
+    if (p.e1rm > best + 1e-9) {
+      out.push(p);
+      best = p.e1rm;
+    }
+  }
+  return out;
+}
+
 /** Per-session volume, ascending by date. */
 export function volumeSeries(sessions: Session[]) {
   return [...sessions]

@@ -29,7 +29,7 @@ const U = (weight, reps) => ({ warmup: true, reps, weight });
 const E = (warmup = false) => ({ warmup, reps: null, weight: null });
 
 async function main() {
-  const { addDays, calendarGroups, currentStreak, ghostFor, groupSplit, heatLevel, historyGroups, isoOf, todayISO, trainingCalendar } = await load("fitness.ts", "fitness-test.mjs");
+  const { addDays, calendarGroups, currentStreak, e1rmRecords, e1rmSeries, ghostFor, groupSplit, heatLevel, historyGroups, isoOf, todayISO, trainingCalendar } = await load("fitness.ts", "fitness-test.mjs");
   const { filledKey, pickDraft } = await load("draftCache.ts", "draft-test.mjs");
 
   // ---- ghostFor: last time had 1 warm-up and 3 working sets; today has 2 warm-up rows and 4 working rows
@@ -195,6 +195,31 @@ async function main() {
     assert.deepEqual([0, 1, 2499, 2500, 4999, 5000, 7499, 7500, 20000].map(heatLevel), [0.3, 0.3, 0.3, 0.5, 0.5, 0.7, 0.7, 0.95, 0.95]);
     for (let v = 0; v < 20000; v += 250) assert.ok(heatLevel(v + 250) >= heatLevel(v), "never dimmer for a heavier day");
     check("calendar brightness grows with the day's volume (0.3 / 0.5 / 0.7 / 0.95)");
+  }
+
+  // The dashboard's estimated-1RM trend shows new highs only.
+  {
+    const ex = { id: "bench", name: "Bench", formula: "epley" };
+    const day = (date, reps, weight) => ({ date, template_id: null, notes: null, items: [{ exercise_id: "bench", sets: [{ warmup: true, reps: 10, weight: 40 }, { warmup: false, reps, weight }] }] });
+    const sessions = [
+      day("2026-12-01", 5, 100), // 116.7 — the first one always counts
+      day("2026-12-03", 5, 100), // the same again: not a new high
+      day("2026-12-05", 5, 95), // lower
+      day("2026-12-08", 6, 100), // 120
+      day("2026-12-10", 3, 110), // 121
+      day("2026-12-12", 6, 100), // 120 again: lower than the best so far
+      day("2026-12-15", 5, 105), // 122.5
+      { date: "2026-12-17", template_id: null, notes: null, items: [{ exercise_id: "bench", sets: [{ warmup: true, reps: 10, weight: 60 }] }] }, // warm-up only: no point at all
+    ].reverse(); // the order of the list doesn't matter
+    const all = e1rmSeries(sessions, ex);
+    assert.equal(all.length, 7);
+    const highs = e1rmRecords(all);
+    assert.deepEqual(highs.map((p) => p.date), ["2026-12-01", "2026-12-08", "2026-12-10", "2026-12-15"]);
+    for (let i = 1; i < highs.length; i++) assert.ok(highs[i].e1rm > highs[i - 1].e1rm, "every point is higher than the one before");
+    assert.equal(all.length, 7, "the full series isn't changed");
+    assert.deepEqual(e1rmRecords([]), []);
+    assert.deepEqual(e1rmRecords([{ e1rm: 100 }, { e1rm: 100 + 1e-12 }, { e1rm: 99 }]), [{ e1rm: 100 }]);
+    check("the e1RM trend keeps only the sessions that beat every earlier estimate");
   }
 
   console.log(`\n${passed} checks passed.`);
