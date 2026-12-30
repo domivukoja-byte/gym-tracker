@@ -52,7 +52,18 @@ export default function Settings() {
   }, [data, sessions]);
 
   const json = useMemo(
-    () => JSON.stringify({ exercises: data?.exercises ?? [], templates: data?.templates ?? [], sessions }, null, 1),
+    () =>
+      JSON.stringify(
+        {
+          exercises: data?.exercises ?? [],
+          templates: data?.templates ?? [],
+          sessions,
+          nutrition: data?.nutrition ?? [],
+          nutrition_settings: data?.nutrition_settings ?? null,
+        },
+        null,
+        1,
+      ),
     [data, sessions],
   );
 
@@ -87,7 +98,8 @@ export default function Settings() {
       <section className="card p-4">
         <h2 className="text-sm font-semibold text-white">Export your data</h2>
         <p className="mb-3 text-xs text-stone-500">
-          {sessions.length} sessions · {data?.exercises.length ?? 0} exercises — keep a backup anywhere.
+          {sessions.length} sessions · {data?.exercises.length ?? 0} exercises
+          {data?.nutrition?.length ? ` · ${data.nutrition.length} nutrition days` : ""} — keep a backup anywhere.
         </p>
         <div className="flex flex-wrap gap-2">
           <button className="btn-ghost" onClick={() => download("gym-tracker.json", "application/json", json)}>

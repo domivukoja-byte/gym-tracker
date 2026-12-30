@@ -8,6 +8,9 @@ import type {
   Bootstrap,
   Exercise,
   ImportSummary,
+  NutritionDay,
+  NutritionImportSummary,
+  NutritionSettings,
   Session,
   WhoAmI,
 } from "./types";
@@ -140,6 +143,17 @@ export const api = {
   deleteSession: (date: string) =>
     req<{ ok: true }>(`/api/sessions/${date}`, { method: "DELETE" }),
 
+  /** What was typed for a day (empty or null clears a field); the day comes back, or null when nothing is left. */
+  saveNutritionDay: (date: string, fields: Partial<Record<"kcal" | "protein" | "carbs" | "fat" | "weight", number | null>>) =>
+    req<{ ok: true; day: NutritionDay | null }>(`/api/nutrition/${date}`, { method: "PUT", body: JSON.stringify(fields) }),
+  saveNutritionSettings: (settings: NutritionSettings) =>
+    req<{ ok: true; settings: NutritionSettings }>("/api/nutrition-settings", { method: "PUT", body: JSON.stringify(settings) }),
+  importNutrition: (payload: {
+    days: { date: string; kcal: number; protein: number; carbs: number; fat: number }[];
+    weights: { date: string; kg: number }[];
+    burned: { date: string; kcal: number }[];
+  }) => req<{ ok: true } & NutritionImportSummary>("/api/nutrition/import", { method: "POST", body: JSON.stringify(payload) }),
+
   createExercise: (body: {
     name: string;
     muscle_group: string;
@@ -173,6 +187,8 @@ export const api = {
       exercises: workbook.exercises,
       templates: workbook.templates,
       sessions: workbook.sessions,
+      nutrition: workbook.nutrition,
+      nutrition_settings: workbook.nutrition_settings,
     });
     if (payload.length > MAX_IMPORT_BYTES)
       throw new Error(

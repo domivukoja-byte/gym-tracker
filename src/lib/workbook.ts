@@ -53,6 +53,9 @@ export interface WorkbookImport {
   exercises: ImportedExercise[];
   templates: ImportedTemplate[];
   sessions: ImportedSession[];
+  /** From a JSON backup only (a workbook has none): food and weight days, and the nutrition goals. */
+  nutrition?: unknown[];
+  nutrition_settings?: unknown;
 }
 
 export interface Sheet {
@@ -256,7 +259,7 @@ export function parseBackup(text: string): WorkbookImport {
   } catch {
     throw new Error("That file isn't a valid JSON backup.");
   }
-  const b = raw as { exercises?: unknown; templates?: unknown; sessions?: unknown } | null;
+  const b = raw as { exercises?: unknown; templates?: unknown; sessions?: unknown; nutrition?: unknown; nutrition_settings?: unknown } | null;
   if (!b || typeof b !== "object" || !Array.isArray(b.sessions) || !Array.isArray(b.exercises))
     throw new Error("That doesn't look like a Gym Tracker backup (it needs exercises and sessions).");
   return {
@@ -264,5 +267,8 @@ export function parseBackup(text: string): WorkbookImport {
     exercises: b.exercises as ImportedExercise[],
     templates: (Array.isArray(b.templates) ? b.templates : []) as ImportedTemplate[],
     sessions: b.sessions as ImportedSession[],
+    // Backups from before the nutrition page have none; the server checks every value.
+    ...(Array.isArray(b.nutrition) ? { nutrition: b.nutrition } : {}),
+    ...(b.nutrition_settings != null ? { nutrition_settings: b.nutrition_settings } : {}),
   };
 }

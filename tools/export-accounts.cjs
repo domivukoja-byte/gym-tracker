@@ -92,7 +92,13 @@ async function main() {
       console.log(`  ${username}: no workouts saved yet — skipped`);
       continue;
     }
-    const backup = { exercises: state.exercises ?? [], templates: state.templates ?? [], sessions: state.sessions ?? [] };
+    const backup = {
+      exercises: state.exercises ?? [],
+      templates: state.templates ?? [],
+      sessions: state.sessions ?? [],
+      nutrition: state.nutrition ?? [],
+      nutrition_settings: state.nutrition_settings?.[0] ?? null,
+    };
     const target = path.join(outDir, `${username}-backup.json`);
     fs.writeFileSync(target, JSON.stringify(backup, null, 1), { mode: 0o600 });
     console.log(`  ${username}: ${backup.sessions.length} sessions → exports/${username}-backup.json`);

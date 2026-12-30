@@ -101,13 +101,64 @@ export interface BackupFile {
   exercises: Exercise[];
   templates: Template[];
   sessions: Session[];
+  /** Food and weight; absent in backups from before the nutrition page. */
+  nutrition?: NutritionDay[];
+  nutrition_settings?: NutritionSettings | null;
+}
+
+/** One day of food and body data; every field is absent when unknown. */
+export interface NutritionDay {
+  date: string;
+  kcal?: number;
+  protein?: number;
+  carbs?: number;
+  fat?: number;
+  /** Body weight in kg. */
+  weight?: number;
+  /** Calories burned by exercise (imported from Cronometer): raises the day's calorie goal, never listed. */
+  burned?: number;
+}
+
+export type ActivityLevel = "none" | "sedentary" | "light" | "moderate" | "very" | "custom";
+
+/** Goals and what the calorie goal is worked out from; see `lib/nutrition.ts`. */
+export interface NutritionSettings {
+  id: "goals";
+  sex: "male" | "female";
+  age: number | null;
+  height_cm: number | null;
+  activity: ActivityLevel;
+  activity_custom_kcal: number | null;
+  goal_mode: "tdee" | "fixed";
+  adjustment_kcal: number;
+  fixed_kcal: number | null;
+  add_exercise: boolean;
+  protein_g: number | null;
+  carbs_g: number | null;
+  fat_g: number | null;
 }
 
 export interface Bootstrap {
   exercises: Exercise[];
   templates: Template[];
   sessions: Session[];
+  nutrition: NutritionDay[];
+  /** Null until the goals were saved once. */
+  nutrition_settings: NutritionSettings | null;
   user: WhoAmI;
+}
+
+/** What importing Cronometer's files changed (POST /api/nutrition/import). */
+export interface NutritionImportSummary {
+  days: number;
+  weights: number;
+  burned: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  from: string | null;
+  to: string | null;
 }
 
 /** What an import of a parsed workbook actually changed (POST /api/import). */
@@ -120,4 +171,6 @@ export interface ImportSummary {
   exercisesMatched: string[]; // already present — left untouched
   templatesAdded: string[];
   templatesSkipped: string[]; // already present — yours was kept
+  /** Only when a JSON backup carried nutrition and it was restored. */
+  nutrition?: { days: number; goals: boolean };
 }

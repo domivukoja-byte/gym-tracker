@@ -154,6 +154,13 @@ async function main() {
     assert.deepEqual(backup.templates, seed.templates);
     assert.deepEqual(backup.sessions, seed.sessions);
     assert.deepEqual(W.parseBackup(JSON.stringify({ exercises: [], sessions: [] })).templates, [], "day plans are optional");
+    // Nutrition travels in the backup when there is some; an older backup simply has none.
+    const withFood = W.parseBackup(JSON.stringify({ exercises: [], sessions: [], nutrition: [{ date: "2026-12-01", kcal: 2000 }], nutrition_settings: { id: "goals", age: 23 } }));
+    assert.deepEqual(withFood.nutrition, [{ date: "2026-12-01", kcal: 2000 }]);
+    assert.deepEqual(withFood.nutrition_settings, { id: "goals", age: 23 });
+    const noFood = W.parseBackup(JSON.stringify({ exercises: [], sessions: [], nutrition: [], nutrition_settings: null }));
+    assert.deepEqual(noFood.nutrition, []);
+    assert.ok(!("nutrition_settings" in noFood) && !("nutrition" in W.parseBackup(JSON.stringify({ exercises: [], sessions: [] }))));
     assert.throws(() => W.parseBackup("not json"), /valid JSON/);
     assert.throws(() => W.parseBackup(JSON.stringify({ hello: 1 })), /Gym Tracker backup/);
     assert.throws(() => W.parseBackup(JSON.stringify([1, 2])), /Gym Tracker backup/);

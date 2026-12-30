@@ -41,7 +41,7 @@ export type Place = "phone" | "site";
 
 export interface Conflict {
   account: string;
-  what: "workout" | "exercise" | "day plan" | "workouts of a deleted account";
+  what: "workout" | "exercise" | "day plan" | "nutrition day" | "nutrition goals" | "workouts of a deleted account";
   /** The workout's date, or the exercise's / day plan's id. */
   key: string;
   kept: Place | "neither";
@@ -93,6 +93,9 @@ function normalDoc(doc: AppState | undefined): unknown {
     sessions: [...doc.sessions].sort((a, b) => byString(a.date, b.date)),
     exercises: [...doc.exercises].sort((a, b) => byString(a.id, b.id)),
     templates: [...doc.templates].sort((a, b) => byString(a.id, b.id)),
+    // Accounts that never used nutrition have none: an absent list and an empty one are the same.
+    nutrition: [...(doc.nutrition ?? [])].sort((a, b) => byString(a.date, b.date)),
+    nutrition_settings: [...(doc.nutrition_settings ?? [])],
   };
 }
 
@@ -147,18 +150,26 @@ const KINDS: Kind[] = [
   { list: "sessions", what: "workout", one: "workout", many: "workouts", key: (x) => x.date ?? "" },
   { list: "exercises", what: "exercise", one: "exercise", many: "exercises", key: (x) => x.id ?? "" },
   { list: "templates", what: "day plan", one: "day plan", many: "day plans", key: (x) => x.id ?? "" },
+  { list: "nutrition", what: "nutrition day", one: "nutrition day", many: "nutrition days", key: (x) => x.date ?? "" },
+  { list: "nutrition_settings", what: "nutrition goals", one: "nutrition goals update", many: "nutrition goals updates", key: (x) => x.id ?? "" },
 ];
 
 type Item = { date?: string; id?: string; name?: string };
 
-const itemsOf = (doc: AppState | undefined, kind: Kind): Item[] => (doc ? (doc[kind.list] as Item[]) : []);
+const itemsOf = (doc: AppState | undefined, kind: Kind): Item[] => (doc ? ((doc[kind.list] ?? []) as Item[]) : []);
 
 function indexed(items: Item[], kind: Kind): Map<string, Item> {
   return new Map(items.map((it) => [kind.key(it), it]));
 }
 
 const label = (kind: Kind, key: string, item: Item | undefined): string =>
-  kind.list === "sessions" ? `the workout of ${key}` : `${kind.one} “${item?.name ?? key}”`;
+  kind.list === "sessions"
+    ? `the workout of ${key}`
+    : kind.list === "nutrition"
+      ? `the nutrition of ${key}`
+      : kind.list === "nutrition_settings"
+        ? "the nutrition goals"
+        : `${kind.one} “${item?.name ?? key}”`;
 
 function mergeDoc(
   user: string,
@@ -234,8 +245,10 @@ function mergeDoc(
       seen.add(key);
       list.push(result.get(key)!);
     }
-    if (kind.list === "sessions") list.sort((x, y) => byString(x.date ?? "", y.date ?? ""));
+    if (kind.list === "sessions" || kind.list === "nutrition") list.sort((x, y) => byString(x.date ?? "", y.date ?? ""));
     (out as unknown as Record<string, Item[]>)[kind.list] = list;
+    // Nutrition is optional: an account without any keeps the document without those fields.
+    if (!list.length && (kind.list === "nutrition" || kind.list === "nutrition_settings")) delete out[kind.list];
     if (Object.keys(times).length) changed[kind.list] = times;
   }
 
@@ -327,7 +340,7 @@ function describe(before: SyncData, after: SyncData, env: Set<string>, renamedTo
       parts.push("password updated");
     if (has)
       for (const kind of KINDS) {
-        if (!had && kind.list !== "sessions") continue; // a new account's built-in exercises and day plans aren't news
+        if (!had && (kind.list === "exercises" || kind.list === "templates")) continue; // a new account's built-in exercises and day plans aren't news
         const b = indexed(itemsOf(before.states[user], kind), kind);
         const a = indexed(itemsOf(after.states[user], kind), kind);
         let added = 0;

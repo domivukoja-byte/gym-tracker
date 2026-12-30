@@ -12,6 +12,7 @@ import LogWorkout from "./pages/LogWorkout";
 import History, { SessionDetail } from "./pages/History";
 import Exercises from "./pages/Exercises";
 import Settings from "./pages/Settings";
+import Nutrition from "./pages/Nutrition";
 import { lastUser, rememberUser } from "./lib/lastUser";
 
 /** Mirrors the server's rules (netlify/lib/accounts.ts) so mistakes are caught before a round trip. */
@@ -211,6 +212,7 @@ function Shell() {
           <Route path="/history/:date" element={<SessionDetail />} />
           <Route path="/exercises" element={<Exercises />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/nutrition" element={<Nutrition />} />
           <Route path="*" element={<Dashboard />} />
         </Routes>
       </main>

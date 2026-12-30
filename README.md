@@ -159,6 +159,46 @@ from, the card says so and the log suggests your last session as usual
 (`src/lib/overload.ts`, `tools/test-overload.cjs`; the number is stored as `wave_position` on the
 workout's exercise).
 
+## Nutrition
+
+A plain calorie, macro and weight diary, per account — not a nutrition app. Open it with the **Nutrition**
+button on the dashboard (it is deliberately not a tab yet). The page has the selected day (calories against
+the day's goal, protein / carbs / fat against their goals), a form to type a day in (calories, protein,
+carbs, fat, body weight), trends (calories against the goal, weight; 30 / 90 days or all), the recent
+days, the goals, and the Cronometer import.
+
+**The calorie goal** follows your weight, the way Cronometer's energy settings do:
+
+- BMR is Mifflin-St Jeor — `10·kg + 6.25·cm − 5·age + 5` (men) or `− 161` (women) — so it needs your sex,
+  age and height (in Goals). 74 kg, 178 cm and 23 years give Cronometer's 1743 kcal.
+- Baseline activity is a share of BMR: none 0, sedentary 0.2, lightly active 0.375, moderately active 0.5,
+  very active 0.9; or *custom*, a fixed number of kcal a day.
+- Exercise calories (imported from Cronometer's exercises file, never listed in the app) are added to the
+  goal of the day they were burned on, unless you switch that off.
+- An optional adjustment (negative to cut, positive to bulk), or a **fixed** goal instead of all of the
+  above (the day's exercise is still added).
+- Each day is worked out from the latest weigh-in on or before it, so the goal moves as your weight does,
+  and older days keep the goal they had. The macro goals are plain grams per day.
+
+**Importing from Cronometer**: on the page, choose its exported CSV files — any of the three, in any order.
+A file is recognised by its columns, not its name (`exercises (1).csv` is still the exercises file):
+
+| File | Used for |
+| --- | --- |
+| daily summary | calories (`Energy (kcal)`) and `Protein`, `Carbs` (total, not net) and `Fat` in grams; every other column is ignored |
+| biometrics | weigh-ins (`Weight` rows, kg or lb; the last one of a day) |
+| exercises | calories burned per day (Cronometer writes them as negative numbers), summed |
+
+Dates in the files replace what the app has for the same dates and fields (calories and macros, weight,
+exercise); other days and anything you typed for other dates stay. Importing the same files again changes
+nothing. The files are read in the browser, so only plain rows reach the server.
+
+Days are stored in each account's document (`nutrition`, and `nutrition_settings` for the goals), so they
+are in the JSON backup, restored by Settings → Import workouts, and merged by the phone ⇄ site sync like
+workouts, by date (`netlify/lib/nutrition.ts`, `src/lib/nutrition.ts`, `src/lib/cronometer.ts`;
+`tools/test-nutrition.cjs` and `tools/test-nutrition-page.cjs` test the maths, the file reader on real
+exports, and what the page shows).
+
 ## Importing an updated workbook
 
 When `Gym.xlsx` changes, Settings → **Import from Excel** brings the new rows in. Pick the

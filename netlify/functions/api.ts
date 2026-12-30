@@ -38,6 +38,7 @@ import {
   type AppState,
   type Result,
 } from "../lib/state";
+import { importNutrition, restoreNutrition, saveNutritionDay, saveNutritionSettings } from "../lib/nutrition";
 import { deleteDoc, readDoc, withLock, writeDoc } from "../lib/store";
 import { checkSyncData, exportSnapshot, fingerprint, importData, SYNC_FORMAT, SYNC_VERSION } from "../lib/sync";
 import { digestMatches } from "../lib/crypto";
@@ -325,7 +326,13 @@ async function adminRoutes(request: Request, user: string, pathname: string): Pr
     if (!doc) return json({ error: `“${name}” has no saved workouts.` }, 404);
     if (!isWorkoutDoc(doc)) return json({ error: `The saved data of “${name}” can't be read.` }, 500);
     // The same shape as Settings → JSON backup, which Settings → Import workouts restores.
-    return json({ exercises: doc.exercises, templates: doc.templates, sessions: doc.sessions });
+    return json({
+      exercises: doc.exercises,
+      templates: doc.templates,
+      sessions: doc.sessions,
+      nutrition: doc.nutrition ?? [],
+      nutrition_settings: doc.nutrition_settings?.[0] ?? null,
+    });
   }
 
   return json({ error: "Not found" }, 404);
@@ -460,6 +467,8 @@ async function signedInRoutes(
       exercises: state.exercises,
       templates: state.templates,
       sessions: state.sessions,
+      nutrition: state.nutrition ?? [],
+      nutrition_settings: state.nutrition_settings?.[0] ?? null,
       user: await whoAmI(user),
     });
   }
@@ -520,8 +529,28 @@ async function signedInRoutes(
   if (pathname === "/api/import" && request.method === "POST") {
     const payload = (await body(request)) as { dryRun?: unknown } | null;
     const r = await importWorkbook(user, payload, !!payload?.dryRun);
+    // A JSON backup may carry nutrition days and goals too: restore them after the workouts.
+    if (r.ok && !payload?.dryRun) {
+      const n = await restoreNutrition(user, payload);
+      if (!n.ok) return result(n);
+      if (n.value) return json({ ok: true, ...r.value, nutrition: n.value });
+    }
     // The summary is what the Settings preview renders, so return it whole.
     return result(r);
+  }
+
+  /* ---------------- nutrition ---------------- */
+
+  if (pathname === "/api/nutrition/import" && request.method === "POST")
+    return result(await importNutrition(user, await body(request)));
+
+  if (pathname === "/api/nutrition-settings" && request.method === "PUT")
+    return result(await saveNutritionSettings(user, await body(request)));
+
+  const nutritionDay = /^\/api\/nutrition\/([^/]+)$/.exec(pathname);
+  if (nutritionDay) {
+    if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405);
+    return result(await saveNutritionDay(user, decodeURIComponent(nutritionDay[1]), await body(request)));
   }
 
   /* ---------------- sessions ---------------- */

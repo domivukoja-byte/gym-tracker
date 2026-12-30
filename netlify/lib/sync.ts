@@ -151,6 +151,22 @@ export function checkSyncData(raw: unknown): SyncData | string {
         ids.add(id);
       }
     }
+    // Nutrition is optional; when there, its days need valid unique dates and its goals one item.
+    if (doc.nutrition !== undefined) {
+      if (!Array.isArray(doc.nutrition)) return `The nutrition of “${user}” is invalid.`;
+      const days = new Set<string>();
+      for (const d of doc.nutrition as unknown[]) {
+        const date = (d as { date?: unknown } | null)?.date;
+        if (typeof date !== "string" || !dateOk(date)) return `A nutrition day of “${user}” is invalid.`;
+        if (days.has(date)) return `“${user}” has two nutrition days on ${date}.`;
+        days.add(date);
+      }
+    }
+    if (doc.nutrition_settings !== undefined) {
+      const goals = doc.nutrition_settings as unknown;
+      if (!Array.isArray(goals) || goals.length > 1 || (goals[0] !== undefined && (goals[0] as { id?: unknown } | null)?.id !== "goals"))
+        return `The nutrition goals of “${user}” are invalid.`;
+    }
     if (doc.changed !== undefined && !isObject(doc.changed)) return `The change times of “${user}” are invalid.`;
     states[user] = doc;
   }

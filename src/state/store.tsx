@@ -10,7 +10,7 @@ import {
 } from "react";
 import { api, AuthError, type SessionDraft } from "../lib/api";
 import { clearDraft } from "../lib/draftCache";
-import type { Bootstrap, Exercise, Session, Template } from "../lib/types";
+import type { Bootstrap, Exercise, NutritionDay, NutritionImportSummary, NutritionSettings, Session, Template } from "../lib/types";
 
 interface DataContextValue {
   data: Bootstrap | null;
@@ -29,6 +29,11 @@ interface DataContextValue {
   clearAuthError: () => void;
   saveSession: (date: string, draft: SessionDraft) => Promise<boolean>;
   deleteSession: (date: string) => Promise<void>;
+  /** Saves what was typed for a day; an empty field clears it. */
+  saveNutritionDay: (date: string, fields: Partial<Record<"kcal" | "protein" | "carbs" | "fat" | "weight", number | null>>) => Promise<void>;
+  saveNutritionSettings: (settings: NutritionSettings) => Promise<void>;
+  /** Imports rows read from Cronometer's files, then refreshes. */
+  importNutrition: (payload: Parameters<typeof api.importNutrition>[0]) => Promise<NutritionImportSummary>;
   createExercise: (body: {
     name: string;
     muscle_group: string;
@@ -161,6 +166,37 @@ export function DataProvider({ children }: { children: ReactNode }) {
     [handle],
   );
 
+  const saveNutritionDay = useCallback(
+    async (date: string, fields: Partial<Record<"kcal" | "protein" | "carbs" | "fat" | "weight", number | null>>) => {
+      const saved = await handle(() => api.saveNutritionDay(date, fields));
+      setData((cur) => {
+        if (!cur) return cur;
+        const days = cur.nutrition.filter((d) => d.date !== date);
+        if (saved.day) days.push(saved.day);
+        days.sort((a, b) => a.date.localeCompare(b.date));
+        return { ...cur, nutrition: days };
+      });
+    },
+    [handle],
+  );
+
+  const saveNutritionSettings = useCallback(
+    async (settings: NutritionSettings) => {
+      const saved = await handle(() => api.saveNutritionSettings(settings));
+      setData((cur) => (cur ? { ...cur, nutrition_settings: saved.settings } : cur));
+    },
+    [handle],
+  );
+
+  const importNutrition = useCallback(
+    async (payload: Parameters<typeof api.importNutrition>[0]): Promise<NutritionImportSummary> => {
+      const summary = await handle(() => api.importNutrition(payload));
+      await refreshQuiet();
+      return summary;
+    },
+    [handle, refreshQuiet],
+  );
+
   const createExercise = useCallback(
     async (body: {
       name: string;
@@ -249,6 +285,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       clearAuthError: () => setNeedsAuth(false),
       saveSession,
       deleteSession,
+      saveNutritionDay,
+      saveNutritionSettings,
+      importNutrition,
       createExercise,
       updateExercise,
       deleteExercise,
@@ -266,6 +305,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       refreshQuiet,
       saveSession,
       deleteSession,
+      saveNutritionDay,
+      saveNutritionSettings,
+      importNutrition,
       createExercise,
       updateExercise,
       deleteExercise,
@@ -282,6 +324,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
 export function useSessions(): Session[] {
   const { data } = useData();
   return useMemo(() => [...(data?.sessions ?? [])].sort((a, b) => a.date.localeCompare(b.date)), [data]);
+}
+
+/** Nutrition days (ascending by date) and the saved goals, null until they were saved once. */
+export function useNutrition(): { days: NutritionDay[]; settings: NutritionSettings | null } {
+  const { data } = useData();
+  return useMemo(() => ({ days: data?.nutrition ?? [], settings: data?.nutrition_settings ?? null }), [data]);
 }
 
 export function useTemplates(): Template[] {

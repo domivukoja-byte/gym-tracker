@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Play, Trophy } from "lucide-react";
+import { Play, Trophy, Utensils } from "lucide-react";
 import type { MuscleGroup } from "../lib/types";
 import { useData, useSessions } from "../state/store";
 import { e1rmRecords, e1rmSeries, fmtDate, fmtKg, groupSplit, heatLevel, personalRecords, todayISO, trainingCalendar } from "../lib/fitness";
@@ -83,10 +83,16 @@ export default function Dashboard() {
           <h1 className="text-xl font-bold text-white">Dashboard</h1>
           <p className="text-sm text-stone-500">{fmtDate(today, { weekday: "long", day: "numeric", month: "long" })}</p>
         </div>
-        <Link className="btn-primary" to="/log">
-          <Play className="h-4 w-4" />
-          {loggedToday ? "Continue workout" : "Start workout"}
-        </Link>
+        <div className="flex flex-wrap justify-end gap-2">
+          <Link className="btn-ghost" to="/nutrition">
+            <Utensils className="h-4 w-4" />
+            Nutrition
+          </Link>
+          <Link className="btn-primary" to="/log">
+            <Play className="h-4 w-4" />
+            {loggedToday ? "Continue workout" : "Start workout"}
+          </Link>
+        </div>
       </header>
 
       {/* Calendar (weeks start on Monday) */}

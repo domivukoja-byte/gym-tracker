@@ -462,6 +462,109 @@ async function main() {
       check("each exercise is numbered separately, and renumbering never touches the sets");
 
       for (const d of [...days, "2026-10-25", "2026-10-27"]) await as("DELETE", `/api/sessions/${d}`);
+
+      /* ---- nutrition: a calorie / macro / weight diary per account ---- */
+      const boot = async (c = otherCookie) => (await jsonAfter(await call(req("GET", "/api/bootstrap", { cookie: c })))).body;
+      const put = (date, body) => as("PUT", `/api/nutrition/${date}`, body);
+      const empty = await boot();
+      assert.deepEqual(empty.nutrition, []);
+      assert.equal(empty.nutrition_settings, null);
+
+      // Typing a day in.
+      let r = await jsonAfter(await put("2026-12-01", { kcal: 2500.4, protein: 150.04, carbs: 300, fat: "80,5", weight: 74.456, junk: 1 }));
+      assert.equal(r.res.status, 200);
+      assert.deepEqual(r.body.day, { date: "2026-12-01", kcal: 2500, protein: 150, carbs: 300, fat: 80.5, weight: 74.46 });
+      assert.deepEqual((await boot()).nutrition, [r.body.day]);
+      assert.deepEqual((await boot(cookie)).nutrition, [], "another account never sees it");
+      for (const bad of [{ kcal: 99999 }, { kcal: "abc" }, { protein: -1 }, { weight: 5 }, { weight: 900 }, { fat: {} }])
+        assert.equal((await put("2026-12-02", bad)).status, 400, JSON.stringify(bad));
+      assert.equal((await put("2026-13-45", { kcal: 1 })).status, 400);
+      assert.equal((await as("PUT", "/api/nutrition/2026-12-02", "nope")).status, 400);
+      assert.equal((await as("GET", "/api/nutrition/2026-12-01")).status, 405);
+      assert.equal((await boot()).nutrition.length, 1, "nothing was stored by the refused ones");
+      // A day with some fields only, then cleared.
+      r = await jsonAfter(await put("2026-12-02", { weight: 74 }));
+      assert.deepEqual(r.body.day, { date: "2026-12-02", weight: 74 });
+      r = await jsonAfter(await put("2026-12-02", { kcal: "", weight: null }));
+      assert.equal(r.body.day, null);
+      assert.deepEqual((await boot()).nutrition.map((d) => d.date), ["2026-12-01"], "an empty day is removed");
+      check("nutrition days can be typed in, are validated, rounded and private; an empty day disappears");
+
+      // Importing what the app read from Cronometer.
+      const payload = {
+        days: [
+          { date: "2026-12-01", kcal: 2600, protein: 160, carbs: 310, fat: 85 },
+          { date: "2026-12-03", kcal: 2400, protein: 140, carbs: 280, fat: 70 },
+          { date: "nope", kcal: 1 },
+        ],
+        weights: [{ date: "2026-12-03", kg: 73.5 }, { date: "2026-12-05", kg: 73.1 }],
+        burned: [{ date: "2026-12-03", kcal: 394 }, { date: "2026-12-06", kcal: 0 }],
+      };
+      r = await jsonAfter(await as("POST", "/api/nutrition/import", payload));
+      assert.equal(r.res.status, 200);
+      assert.deepEqual(
+        { ...r.body, ok: undefined },
+        { ok: undefined, days: 2, weights: 2, burned: 2, created: 2, updated: 1, unchanged: 0, skipped: 1, from: "2026-12-01", to: "2026-12-06" },
+      );
+      const after = (await boot()).nutrition;
+      assert.deepEqual(after.find((d) => d.date === "2026-12-01"), { date: "2026-12-01", kcal: 2600, protein: 160, carbs: 310, fat: 85, weight: 74.46 }, "the file replaces calories and macros, a typed weight stays");
+      assert.deepEqual(after.find((d) => d.date === "2026-12-03"), { date: "2026-12-03", kcal: 2400, protein: 140, carbs: 280, fat: 70, weight: 73.5, burned: 394 });
+      assert.deepEqual(after.find((d) => d.date === "2026-12-05"), { date: "2026-12-05", weight: 73.1 }, "a weigh-in alone makes a day");
+      assert.equal(after.find((d) => d.date === "2026-12-06"), undefined, "no calories burned is not a day");
+      assert.deepEqual(after.map((d) => d.date), [...after.map((d) => d.date)].sort());
+      r = await jsonAfter(await as("POST", "/api/nutrition/import", payload));
+      assert.equal(r.body.created + r.body.updated, 0, "importing the same files again changes nothing");
+      assert.equal(r.body.unchanged, 3);
+      for (const bad of [{ days: "x" }, { weights: {} }, null, "x"]) assert.equal((await as("POST", "/api/nutrition/import", bad)).status, 400);
+      assert.equal((await as("POST", "/api/nutrition/import", { days: new Array(20001).fill({ date: "2026-01-01", kcal: 1 }) })).status, 400);
+      check("a Cronometer import replaces calories, macros, weight and exercise per date, keeps the rest, and is repeatable");
+
+      // Typing a day in keeps the imported exercise calories, which are never shown or edited.
+      r = await jsonAfter(await put("2026-12-03", { kcal: 2450, protein: 141, carbs: 281, fat: 71, weight: 73.5 }));
+      assert.equal(r.body.day.burned, 394);
+      r = await jsonAfter(await put("2026-12-03", {}));
+      assert.deepEqual(r.body.day, { date: "2026-12-03", burned: 394 }, "clearing a day leaves only the exercise calories");
+      await put("2026-12-03", { kcal: 2400, protein: 140, carbs: 280, fat: 70, weight: 73.5 });
+      check("typing over an imported day keeps its exercise calories");
+
+      // The goals.
+      const goals = { sex: "male", age: 23, height_cm: 178, activity: "light", activity_custom_kcal: null, goal_mode: "tdee", adjustment_kcal: -300, fixed_kcal: null, add_exercise: true, protein_g: 160, carbs_g: 300, fat_g: 80 };
+      r = await jsonAfter(await as("PUT", "/api/nutrition-settings", goals));
+      assert.equal(r.res.status, 200);
+      assert.deepEqual(r.body.settings, { id: "goals", ...goals });
+      assert.deepEqual((await boot()).nutrition_settings, { id: "goals", ...goals });
+      r = await jsonAfter(await as("PUT", "/api/nutrition-settings", {}));
+      assert.deepEqual(r.body.settings, { id: "goals", sex: "male", age: null, height_cm: null, activity: "sedentary", activity_custom_kcal: null, goal_mode: "tdee", adjustment_kcal: 0, fixed_kcal: null, add_exercise: true, protein_g: null, carbs_g: null, fat_g: null }, "missing choices take their defaults");
+      for (const bad of [{ sex: "x" }, { age: 5 }, { age: "old" }, { height_cm: 50 }, { activity: "extreme" }, { goal_mode: "yolo" }, { fixed_kcal: 100 }, { adjustment_kcal: 9999 }, { protein_g: -5 }, { add_exercise: "yes" }, "no"])
+        assert.equal((await as("PUT", "/api/nutrition-settings", bad)).status, 400, JSON.stringify(bad));
+      await as("PUT", "/api/nutrition-settings", goals);
+      assert.deepEqual((await boot()).nutrition_settings, { id: "goals", ...goals }, "refused goals change nothing");
+      assert.equal((await boot(cookie)).nutrition_settings, null, "goals are per account");
+      check("goals are validated, default what is missing, and are private to the account");
+
+      // Backup and restore carry it.
+      const owner = await jsonAfter(await call(req("GET", "/api/admin/backups/" + OTHER, { cookie })));
+      assert.equal(owner.res.status, 200);
+      assert.equal(owner.body.nutrition.length, 3);
+      assert.deepEqual(owner.body.nutrition_settings, { id: "goals", ...goals });
+      const backup = JSON.parse(JSON.stringify(owner.body));
+      backup.nutrition = backup.nutrition.filter((d) => d.date !== "2026-12-01");
+      backup.nutrition.push({ date: "2026-12-09", kcal: 2222, protein: 111 }, { date: "bad", kcal: 5 });
+      backup.nutrition_settings = { ...backup.nutrition_settings, age: 30 };
+      await put("2026-12-05", {}); // the weigh-in of the 5th is gone now; the backup brings it back
+      const restored = await jsonAfter(await as("POST", "/api/import", backup));
+      assert.equal(restored.res.status, 200, JSON.stringify(restored.body));
+      assert.equal(restored.body.nutrition.goals, true);
+      const back = await boot();
+      assert.ok(back.nutrition.find((d) => d.date === "2026-12-05"), "a restored day is back");
+      assert.deepEqual(back.nutrition.find((d) => d.date === "2026-12-09"), { date: "2026-12-09", kcal: 2222, protein: 111 });
+      assert.ok(back.nutrition.find((d) => d.date === "2026-12-01"), "a day missing from the backup is left alone");
+      assert.equal(back.nutrition_settings.age, 30);
+      const dry = await jsonAfter(await as("POST", "/api/import", { ...backup, nutrition_settings: { ...backup.nutrition_settings, age: 44 }, dryRun: true }));
+      assert.equal(dry.res.status, 200);
+      assert.equal((await boot()).nutrition_settings.age, 30, "a preview restores nothing");
+      assert.equal((await as("POST", "/api/import", { sessions: [], nutrition: "x" })).status, 400);
+      check("the JSON backup includes nutrition, and restoring it brings days and goals back");
     }
   }
 
@@ -1438,7 +1541,7 @@ async function main() {
     assert.ok(entries[0].startsWith(`${OWNER}:pbkdf2$`), "the owner comes first");
     assert.ok(fs.existsSync(path.join(exportsDir, "friend-backup.json")), "the friend's workouts were exported");
     const backup = JSON.parse(fs.readFileSync(path.join(exportsDir, "friend-backup.json"), "utf8"));
-    assert.deepEqual(Object.keys(backup).sort(), ["exercises", "sessions", "templates"], "same shape as Settings → JSON backup");
+    assert.deepEqual(Object.keys(backup).sort(), ["exercises", "nutrition", "nutrition_settings", "sessions", "templates"], "same shape as Settings → JSON backup");
     assert.ok(backup.sessions.some((s) => s.date === "2026-11-20"));
     assert.match(out, /no workouts saved yet/, "an account that never logged anything is skipped, not an error");
 
@@ -1564,9 +1667,9 @@ async function main() {
       const backup = await get("/api/admin/backups/friend", owner);
       assert.equal(backup.res.status, 200);
       assert.equal(backup.res.headers.get("cache-control"), "private, no-store");
-      assert.deepEqual(Object.keys(backup.body).sort(), ["exercises", "sessions", "templates"]);
+      assert.deepEqual(Object.keys(backup.body).sort(), ["exercises", "nutrition", "nutrition_settings", "sessions", "templates"]);
       const stored = JSON.parse(before);
-      assert.deepEqual(backup.body, { exercises: stored.exercises, templates: stored.templates, sessions: stored.sessions });
+      assert.deepEqual(backup.body, { exercises: stored.exercises, templates: stored.templates, sessions: stored.sessions, nutrition: [], nutrition_settings: null });
       assert.equal((await get("/api/admin/backups/FRIEND", owner)).res.status, 200, "usernames are case-insensitive, as at sign-in");
       assert.equal(fs.readFileSync(fileOf("friend"), "utf8"), before);
 

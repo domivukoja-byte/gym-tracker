@@ -250,6 +250,8 @@ export default function WorkbookImport() {
             {stage.file}: {stage.applied.sessionsAdded.length} added
             {stage.applied.sessionsUpdated.length ? `, ${stage.applied.sessionsUpdated.length} replaced` : ""}
             {stage.applied.exercisesAdded.length ? ` · new exercises: ${stage.applied.exercisesAdded.join(", ")}` : ""}
+            {stage.applied.nutrition?.days ? ` · ${stage.applied.nutrition.days} nutrition days` : ""}
+            {stage.applied.nutrition?.goals ? " · nutrition goals" : ""}
           </p>
           <button className="btn-ghost" onClick={reset}>
             Import another file

@@ -135,6 +135,79 @@ function mergeTests(m) {
     check("a workout deleted in one place but changed in the other is kept");
   }
 
+  // Nutrition days and goals are merged like workouts: by date, with the same three-way rules.
+  {
+    const day = (date, kcal, extra = {}) => ({ date, kcal, protein: 100, ...extra });
+    const goals = (age, extra = {}) => ({ id: "goals", sex: "male", age, height_cm: 178, activity: "sedentary", activity_custom_kcal: null, goal_mode: "tdee", adjustment_kcal: 0, fixed_kcal: null, add_exercise: true, protein_g: null, carbs_g: null, fat_g: null, ...extra });
+    const food = (days, extra = {}) => doc([], { nutrition: days, ...extra });
+    const kcal = (d, date) => d.nutrition.find((x) => x.date === date)?.kcal;
+
+    // First sync: the days of both places are combined, in date order.
+    const first = m.mergeSync(null, side({ states: { paketic: food([day("2026-12-02", 2100)]) } }), side({ states: { paketic: food([day("2026-12-01", 2000)]) } }));
+    const merged = ok(first);
+    assert.deepEqual(merged.nutrition ?? merged.states.paketic.nutrition.map((x) => x.date), ["2026-12-01", "2026-12-02"]);
+    assert.ok(first.toPhone.some((l) => /1 nutrition day added/.test(l)));
+    assert.ok(first.toSite.some((l) => /1 nutrition day added/.test(l)));
+    assert.deepEqual(first.conflicts, []);
+
+    // A change on one side only is copied, a deletion too; the base is what both looked like.
+    const baseDoc = merged.states.paketic;
+    const siteEdited = structuredClone(baseDoc);
+    siteEdited.nutrition[0] = day("2026-12-01", 2200);
+    siteEdited.changed = { nutrition: { "2026-12-01": T(7) } };
+    const phoneDeleted = structuredClone(baseDoc);
+    phoneDeleted.nutrition = phoneDeleted.nutrition.filter((x) => x.date !== "2026-12-02");
+    const copied = m.mergeSync(base({ states: { paketic: baseDoc } }), side({ states: { paketic: phoneDeleted } }), side({ states: { paketic: siteEdited } }));
+    assert.equal(kcal(ok(copied).states.paketic, "2026-12-01"), 2200);
+    assert.equal(kcal(ok(copied).states.paketic, "2026-12-02"), undefined, "the deletion on the phone is carried over");
+    assert.deepEqual(copied.conflicts, []);
+
+    // The same day edited in both places: the newer edit wins and the other is kept aside.
+    const both = m.mergeSync(
+      base({ states: { paketic: baseDoc } }),
+      side({ states: { paketic: food([day("2026-12-01", 2300), day("2026-12-02", 2100)], { changed: { nutrition: { "2026-12-01": T(9) } } }) } }),
+      side({ states: { paketic: food([day("2026-12-01", 2200), day("2026-12-02", 2100)], { changed: { nutrition: { "2026-12-01": T(5) } } }) } }),
+    );
+    assert.equal(kcal(ok(both).states.paketic, "2026-12-01"), 2300);
+    assert.equal(both.conflicts.length, 1);
+    assert.equal(both.conflicts[0].what, "nutrition day");
+    assert.equal(both.conflicts[0].key, "2026-12-01");
+    assert.equal(both.conflicts[0].kept, "phone");
+
+    // Deleted in one place, edited in the other: the edit is kept.
+    const kept = m.mergeSync(
+      base({ states: { paketic: baseDoc } }),
+      side({ states: { paketic: food([day("2026-12-02", 2100)]) } }),
+      side({ states: { paketic: food([day("2026-12-01", 2400), day("2026-12-02", 2100)], { changed: { nutrition: { "2026-12-01": T(4) } } }) } }),
+    );
+    assert.equal(kcal(ok(kept).states.paketic, "2026-12-01"), 2400);
+    assert.ok(kept.notes.some((n) => /the nutrition of 2026-12-01 was deleted on the phone but changed on the site/.test(n)));
+    check("nutrition days merge like workouts: union, one-sided changes and deletions copied, newer edit wins, an edit beats a deletion");
+
+    // The goals are one item: changed on one side copied, on both the newer wins.
+    const g0 = base({ states: { paketic: food([], { nutrition_settings: [goals(23)] }) } });
+    const g1 = m.mergeSync(g0, side({ states: { paketic: food([], { nutrition_settings: [goals(24)] }) } }), side({ states: { paketic: food([], { nutrition_settings: [goals(23)] }) } }));
+    assert.equal(ok(g1).states.paketic.nutrition_settings[0].age, 24);
+    assert.ok(g1.toSite.some((l) => /nutrition goals update/.test(l)));
+    const g2 = m.mergeSync(
+      g0,
+      side({ states: { paketic: food([], { nutrition_settings: [goals(24)], changed: { nutrition_settings: { goals: T(3) } } }) } }),
+      side({ states: { paketic: food([], { nutrition_settings: [goals(25)], changed: { nutrition_settings: { goals: T(8) } } }) } }),
+    );
+    assert.equal(ok(g2).states.paketic.nutrition_settings[0].age, 25);
+    assert.equal(g2.conflicts[0].what, "nutrition goals");
+    check("the nutrition goals merge as one item");
+
+    // Accounts that never used nutrition are untouched: no empty fields appear, and absent equals empty.
+    const plain = ok(m.mergeSync(null, side({ states: { paketic: doc([workout("2026-12-01")]) } }), side({ states: { paketic: doc([workout("2026-12-02")]) } })));
+    assert.ok(!("nutrition" in plain.states.paketic) && !("nutrition_settings" in plain.states.paketic));
+    assert.equal(m.sameDoc(doc(), doc([], { nutrition: [], nutrition_settings: [] })), true);
+    assert.equal(m.sameDoc(doc(), food([day("2026-12-01", 1)])), false);
+    const old = m.mergeSync(base({ states: { paketic: doc() } }), side({ states: { paketic: doc() } }), side({ states: { paketic: food([day("2026-12-01", 1800)]) } }));
+    assert.equal(kcal(ok(old).states.paketic, "2026-12-01"), 1800, "a site that has nutrition gives it to a phone whose document predates it");
+    check("accounts without nutrition stay exactly as they were; a document from before nutrition existed merges fine");
+  }
+
   // Whole accounts deleted in one place.
   {
     const b = base({ accounts: { buddy: row(2) }, states: { buddy: doc([workout("2026-12-01")]) } });
@@ -614,6 +687,11 @@ async function e2e() {
     const twoOnOneDay = structuredClone(data);
     twoOnOneDay.states.paketic.sessions.push(twoOnOneDay.states.paketic.sessions[0]);
     assert.equal((await putSync({ format: "gym-tracker-sync", version: 1, basedOn: got.body.fingerprint, data: twoOnOneDay })).status, 400);
+    for (const bad of [{ nutrition: "x" }, { nutrition: [{ date: "nope" }] }, { nutrition: [{ date: "2026-12-01" }, { date: "2026-12-01" }] }, { nutrition_settings: [{ id: "other" }] }, { nutrition_settings: [{ id: "goals" }, { id: "goals" }] }]) {
+      const badNutrition = structuredClone(data);
+      Object.assign(badNutrition.states.paketic, bad);
+      assert.equal((await putSync({ format: "gym-tracker-sync", version: 1, basedOn: got.body.fingerprint, data: badNutrition })).status, 400, JSON.stringify(bad));
+    }
     await save(site, sOwner, "2026-12-07", 77); // someone saves on the site meanwhile
     const stale = await putSync({ format: "gym-tracker-sync", version: 1, basedOn: got.body.fingerprint, data });
     assert.equal(stale.status, 409, "an upload based on old data is refused");

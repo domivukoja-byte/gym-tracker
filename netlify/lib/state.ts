@@ -60,11 +60,54 @@ export interface Session {
   items: SessionItem[];
 }
 
+/**
+ * One day of food and body data. Every field is optional and absent when unknown: calories and
+ * macros (typed in or imported from Cronometer), the day's weigh-in, and the calories burned by
+ * exercise (imported only; it raises that day's calorie goal and is never listed in the app).
+ */
+export interface NutritionDay {
+  date: string;
+  kcal?: number;
+  protein?: number;
+  carbs?: number;
+  fat?: number;
+  /** Body weight in kg. */
+  weight?: number;
+  burned?: number;
+}
+
+export type ActivityLevel = "none" | "sedentary" | "light" | "moderate" | "very" | "custom";
+
+/** The nutrition goals and what the calorie goal is worked out from (see `src/lib/nutrition.ts`). One per account. */
+export interface NutritionSettings {
+  /** Always "goals": the sync keeps its list items by id. */
+  id: "goals";
+  sex: "male" | "female";
+  age: number | null;
+  height_cm: number | null;
+  /** Baseline activity as a share of BMR (Cronometer's levels), or `activity_custom_kcal` for "custom". */
+  activity: ActivityLevel;
+  activity_custom_kcal: number | null;
+  /** "tdee": the goal follows BMR and activity (plus `adjustment_kcal`); "fixed": `fixed_kcal`. */
+  goal_mode: "tdee" | "fixed";
+  adjustment_kcal: number;
+  fixed_kcal: number | null;
+  /** Add the day's exercise calories to that day's calorie goal. */
+  add_exercise: boolean;
+  protein_g: number | null;
+  carbs_g: number | null;
+  fat_g: number | null;
+}
+
 export interface AppState {
   seeded: boolean;
   exercises: Exercise[];
   templates: Template[];
   sessions: Session[];
+  /** Food and weight by date; absent in accounts that never used the nutrition page. */
+  nutrition?: NutritionDay[];
+  /** A list of at most one item (the sync merges lists by id). */
+  nutrition_settings?: NutritionSettings[];
   /** When each item last changed. Stored beside the data, never sent to the app (see ChangeTimes). */
   changed?: ChangeTimes;
 }
@@ -78,16 +121,18 @@ export interface ChangeTimes {
   sessions?: Record<string, string>;
   exercises?: Record<string, string>;
   templates?: Record<string, string>;
+  nutrition?: Record<string, string>;
+  nutrition_settings?: Record<string, string>;
 }
 
 /** Records that an item was just changed. */
-function touch(state: AppState, kind: keyof ChangeTimes, key: string): void {
+export function touch(state: AppState, kind: keyof ChangeTimes, key: string): void {
   const changed = (state.changed ??= {});
   (changed[kind] ??= {})[key] = new Date().toISOString();
 }
 
 /** Forgets the change time of a deleted item. */
-function forget(state: AppState, kind: keyof ChangeTimes, key: string): void {
+export function forget(state: AppState, kind: keyof ChangeTimes, key: string): void {
   const times = state.changed?.[kind];
   if (times) delete times[key];
 }
@@ -143,8 +188,8 @@ const sameItem = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON
 
 export type Result<T> = { ok: true; value: T } | { ok: false; status: number; error: string };
 
-const ok = <T>(value: T): Result<T> => ({ ok: true, value });
-const fail = (status: number, error: string): Result<never> => ({ ok: false, status, error });
+export const ok = <T>(value: T): Result<T> => ({ ok: true, value });
+export const fail = (status: number, error: string): Result<never> => ({ ok: false, status, error });
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
