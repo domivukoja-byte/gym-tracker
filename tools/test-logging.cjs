@@ -29,7 +29,7 @@ const U = (weight, reps) => ({ warmup: true, reps, weight });
 const E = (warmup = false) => ({ warmup, reps: null, weight: null });
 
 async function main() {
-  const { addDays, calendarGroups, currentStreak, e1rmRecords, e1rmSeries, ghostFor, groupSplit, heatLevel, historyGroups, isoOf, todayISO, trainingCalendar } = await load("fitness.ts", "fitness-test.mjs");
+  const { addDays, calendarGroups, currentStreak, e1rmRecords, e1rmSeries, ghostFor, pickChartExercise, groupSplit, heatLevel, historyGroups, isoOf, todayISO, trainingCalendar } = await load("fitness.ts", "fitness-test.mjs");
   const { filledKey, pickDraft } = await load("draftCache.ts", "draft-test.mjs");
 
   // ---- ghostFor: last time had 1 warm-up and 3 working sets; today has 2 warm-up rows and 4 working rows
@@ -220,6 +220,21 @@ async function main() {
     assert.deepEqual(e1rmRecords([]), []);
     assert.deepEqual(e1rmRecords([{ e1rm: 100 }, { e1rm: 100 + 1e-12 }, { e1rm: 99 }]), [{ e1rm: 100 }]);
     check("the e1RM trend keeps only the sessions that beat every earlier estimate");
+  }
+
+  // The dashboard's e1RM chart: your pick, else Bench, else the most logged exercise.
+  {
+    const exs = [{ id: "tri", name: "Tricep pushdowns" }, { id: "bench", name: "Bench" }, { id: "squat", name: "Squat" }];
+    const logged = (id, n) => Array.from({ length: n }, (_, i) => ({ date: `2026-10-${String(i + 1).padStart(2, "0")}`, template_id: null, notes: null, items: [{ exercise_id: id, sets: [] }] }));
+    const sessions = [...logged("tri", 5), ...logged("bench", 2)].map((s, i) => ({ ...s, date: `2026-11-${String(i + 1).padStart(2, "0")}` }));
+    assert.equal(pickChartExercise(exs, sessions, null).id, "bench", "Bench even when another exercise has more sessions");
+    assert.equal(pickChartExercise(exs, sessions, "squat").id, "squat", "a picked exercise wins");
+    assert.equal(pickChartExercise(exs, sessions, "deleted").id, "bench", "a pick that no longer exists falls back");
+    const noBench = exs.filter((e) => e.id !== "bench");
+    assert.equal(pickChartExercise(noBench, sessions, null).id, "tri", "without Bench: the most logged");
+    assert.equal(pickChartExercise([{ id: "x1", name: "bench press" }, ...noBench], sessions, null).id, "x1", "a Bench by name counts too");
+    assert.equal(pickChartExercise([], sessions, null), null);
+    check("the dashboard e1RM chart shows your pick, else Bench, else the most logged exercise");
   }
 
   console.log(`\n${passed} checks passed.`);

@@ -12,7 +12,7 @@ import {
 import { Play, Trophy, Utensils } from "lucide-react";
 import type { MuscleGroup } from "../lib/types";
 import { useData, useSessions } from "../state/store";
-import { e1rmRecords, e1rmSeries, fmtDate, fmtKg, groupSplit, heatLevel, personalRecords, todayISO, trainingCalendar } from "../lib/fitness";
+import { e1rmRecords, e1rmSeries, fmtDate, pickChartExercise, fmtKg, groupSplit, heatLevel, personalRecords, todayISO, trainingCalendar } from "../lib/fitness";
 
 const AXIS = { stroke: "#78716c", fontSize: 11 };
 const tooltipStyle = {
@@ -29,7 +29,23 @@ const tooltipStyle = {
 export default function Dashboard() {
   const { data } = useData();
   const sessions = useSessions();
-  const [exId, setExId] = useState<string | null>(null);
+  // The exercise picked for the e1RM chart is remembered on this device, per account.
+  const choiceKey = `gt:e1rm-chart:${data?.user?.username ?? ""}`;
+  const [exId, setExId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(choiceKey);
+    } catch {
+      return null;
+    }
+  });
+  const chooseExercise = (id: string) => {
+    setExId(id);
+    try {
+      localStorage.setItem(choiceKey, id);
+    } catch {
+      /* storage can be blocked; the choice then lasts until the page is left */
+    }
+  };
 
   const today = todayISO();
   const exercises = data?.exercises ?? [];
@@ -56,14 +72,8 @@ export default function Dashboard() {
     [prs],
   );
 
-  // default charted exercise: the one with the most logged sessions
-  const chartEx = useMemo(() => {
-    if (!exercises.length) return null;
-    const counts = new Map<string, number>();
-    for (const s of sessions) for (const i of s.items) counts.set(i.exercise_id, (counts.get(i.exercise_id) ?? 0) + 1);
-    const fallback = [...exercises].sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0))[0];
-    return exercises.find((e) => e.id === exId) ?? fallback;
-  }, [exercises, sessions, exId]);
+  // charted exercise: your pick, else Bench, else the one with the most logged sessions
+  const chartEx = useMemo(() => pickChartExercise(exercises, sessions, exId), [exercises, sessions, exId]);
 
   const e1rmPoints = useMemo(
     () => (chartEx ? e1rmRecords(e1rmSeries(sessions, chartEx)) : []),
@@ -168,7 +178,7 @@ export default function Dashboard() {
             <select
               className="field max-w-[190px] truncate"
               value={chartEx?.id ?? ""}
-              onChange={(e) => setExId(e.target.value)}
+              onChange={(e) => chooseExercise(e.target.value)}
             >
               {exercises.map((e) => (
                 <option key={e.id} value={e.id}>

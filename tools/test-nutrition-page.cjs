@@ -116,6 +116,28 @@ async function main() {
   assert.match(dash, /href="\/log"/);
   check("the dashboard has a Nutrition button next to Start workout");
 
+  // The dashboard's e1RM chart: Bench by default, and the exercise picked there is remembered.
+  {
+    const ex = (id, name) => ({ id, name, group: "PUSH", formula: "epley", warmup_slots: 1, working_sets: 4, order_index: 0 });
+    const day = (date, id) => ({ date, template_id: null, notes: null, items: [{ exercise_id: id, sets: [{ warmup: false, reps: 8, weight: 30 }] }] });
+    const dd = data({
+      exercises: [ex("tri", "Tricep pushdowns"), ex("bench", "Bench")],
+      sessions: [day("2026-12-01", "tri"), day("2026-12-02", "tri"), day("2026-12-03", "tri"), day("2026-12-04", "bench")],
+    });
+    const selected = (html) => /<option value="([^"]+)" selected/.exec(html)?.[1] ?? /<option value="([^"]+)"[^>]*selected/.exec(html)?.[1];
+    assert.equal(selected(render("dashboard", dd)), "bench", "Bench, though pushdowns have more sessions");
+    const asked = [];
+    globalThis.localStorage = { getItem: (k) => (asked.push(k), "tri"), setItem() {} };
+    assert.equal(selected(render("dashboard", dd)), "tri", "the remembered exercise wins");
+    assert.deepEqual(asked, ["gt:e1rm-chart:paketic"], "remembered per account");
+    globalThis.localStorage = { getItem: () => "gone", setItem() {} };
+    assert.equal(selected(render("dashboard", dd)), "bench", "a remembered exercise that was deleted falls back");
+    globalThis.localStorage = { getItem: () => { throw new Error("blocked"); }, setItem() {} };
+    assert.equal(selected(render("dashboard", dd)), "bench", "blocked storage doesn't break the page");
+    delete globalThis.localStorage;
+    check("the dashboard e1RM chart starts on Bench and remembers the exercise picked, per account");
+  }
+
   console.log(`\n${passed} checks passed.`);
 }
 

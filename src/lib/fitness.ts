@@ -133,6 +133,21 @@ export function e1rmRecords<T extends { e1rm: number }>(points: T[]): T[] {
   return out;
 }
 
+/**
+ * The exercise the dashboard's e1RM chart shows: the one picked (when it still exists), else Bench,
+ * else the exercise with the most logged sessions.
+ */
+export function pickChartExercise<E extends { id: string; name: string }>(exercises: E[], sessions: Session[], chosenId: string | null): E | null {
+  if (!exercises.length) return null;
+  const chosen = chosenId ? exercises.find((e) => e.id === chosenId) : undefined;
+  if (chosen) return chosen;
+  const bench = exercises.find((e) => e.id === "bench") ?? exercises.find((e) => /^bench( press)?$/i.test(e.name.trim()));
+  if (bench) return bench;
+  const counts = new Map<string, number>();
+  for (const s of sessions) for (const i of s.items) counts.set(i.exercise_id, (counts.get(i.exercise_id) ?? 0) + 1);
+  return [...exercises].sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0))[0];
+}
+
 /** Per-session volume, ascending by date. */
 export function volumeSeries(sessions: Session[]) {
   return [...sessions]
